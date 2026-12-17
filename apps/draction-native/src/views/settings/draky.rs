@@ -1,19 +1,20 @@
 //! The Draky settings pane — ported from
 //! `components/settings/panes/DrakyPane.tsx`.
 //!
-//! The hero card's `DrakySprite` is a Lottie animation the iced app has no
-//! asset for, so the frame holds a static Draky mark instead and the React
-//! "Wave hello" button — which only drives that preview — is left out. Every
+//! The hero card shows the animated Draky sprite (step 4-1 frames driven by the
+//! step-4 animation engine) instead of the static mark the Lottie-less build
+//! used, plus the React "Wave hello" button that drives the preview. Every
 //! setting row is ported.
 
 use draction_domain::settings::Settings;
-use iced::widget::{Space, column, container, row, slider, text};
+use iced::widget::{column, container, row, slider, text};
 use iced::{Alignment, Background, Border, Color, Fill, Padding};
 
 use crate::app::{Message, SettingsField};
 use crate::i18n::{Locale, tr};
+use crate::overlay::anim::Pose;
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::{El, buttons, pill, settings, switch};
+use crate::widgets::{El, buttons, draction_sprite, pill, settings, switch};
 
 use super::{row_label, string_select};
 
@@ -23,6 +24,8 @@ pub struct DrakyView<'a> {
     pub settings: &'a Settings,
     /// Locale for labels.
     pub locale: Locale,
+    /// The animated preview pose for the hero card.
+    pub pose: Pose,
 }
 
 /// `DRAKY_PERSONALITY_OPTIONS`.
@@ -34,8 +37,8 @@ const PERSONALITY_OPTIONS: [(&str, &str); 3] = [
 
 /// The sprite frame — `h-[168px] w-[168px]`.
 const SPRITE_BOX: f32 = 168.0;
-/// The static mark standing in for the sprite.
-const SPRITE_MARK: f32 = 64.0;
+/// The sprite inside the frame — React's `DrakySprite size={150}`.
+const SPRITE_SIZE: f32 = 150.0;
 /// The size track — `w-[120px]`.
 const TRACK_WIDTH: f32 = 120.0;
 /// The thumb — `h-3 w-3`.
@@ -56,7 +59,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
                 "Your desktop fairy. Tune how she looks, where she lives and how chatty she is.",
             )),
         ),
-        hero(tokens, locale),
+        hero(tokens, locale, state.pose),
         presence(tokens, locale, settings),
         personality(tokens, locale, settings),
         file_reactions(tokens, locale, settings),
@@ -66,27 +69,13 @@ pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
     .into()
 }
 
-/// The hero card: sprite frame, heading, chip, description and the reset
-/// button. `mb-6 flex gap-[18px] rounded-xl border border-border p-[18px]`.
-fn hero<'a>(tokens: &'a Tokens, locale: Locale) -> El<'a> {
-    // iced has no radial gradient, so the frame is a flat Draky wash on the
-    // surface, the same stand-in the sidebar brand mark uses.
-    let mark = container(Space::new().width(SPRITE_MARK).height(SPRITE_MARK))
-        .width(SPRITE_MARK)
-        .height(SPRITE_MARK)
-        .style(move |_| iced::widget::container::Style {
-            background: Some(Background::Color(tokens.palette.draky)),
-            border: Border {
-                radius: radii::FULL.into(),
-                ..Border::default()
-            },
-            ..iced::widget::container::Style::default()
-        });
-
-    // `center_x`/`center_y` would overwrite the fixed box with `Fill` and the
-    // frame would eat half the card; align keeps the 168px box and centers
-    // the mark inside it.
-    let frame = container(mark)
+/// The hero card: animated sprite frame, heading, chip, description and the
+/// wave/reset buttons. `mb-6 flex gap-[18px] rounded-xl border border-border p-[18px]`.
+fn hero<'a>(tokens: &'a Tokens, locale: Locale, pose: Pose) -> El<'a> {
+    // The animated sprite replaces the static mark; the frame keeps its tinted
+    // box and centers the sprite. `center_x`/`center_y` would overwrite the
+    // fixed box with `Fill`, so align keeps the 168px box.
+    let frame = container(draction_sprite::pose_sprite(&pose, SPRITE_SIZE))
         .width(SPRITE_BOX)
         .height(SPRITE_BOX)
         .align_x(iced::alignment::Horizontal::Center)
@@ -120,9 +109,15 @@ fn hero<'a>(tokens: &'a Tokens, locale: Locale) -> El<'a> {
     .color(tokens.palette.text_muted)
     .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
 
-    let info = column![
-        heading,
-        description,
+    // React's "Wave hello" uses the default `Btn`; the iced buttons widget has
+    // no default variant, so it shares the ghost style with "Reset position".
+    let buttons_row: El<'a> = row![
+        buttons::button_widget(
+            tokens,
+            tr(locale, "Wave hello"),
+            buttons::Variant::Ghost,
+            Some(Message::DrakyWave),
+        ),
         buttons::button_widget(
             tokens,
             tr(locale, "Reset position"),
@@ -131,7 +126,12 @@ fn hero<'a>(tokens: &'a Tokens, locale: Locale) -> El<'a> {
         ),
     ]
     .spacing(spacing::SM)
-    .width(Fill);
+    .align_y(Alignment::Center)
+    .into();
+
+    let info = column![heading, description, buttons_row]
+        .spacing(spacing::SM)
+        .width(Fill);
 
     let card = container(
         row![frame, info]

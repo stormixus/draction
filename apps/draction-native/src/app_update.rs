@@ -11,9 +11,10 @@ use chrono::Utc;
 use draction_domain::settings::Settings;
 
 use super::app::{
-    App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit, ToastAction, ToastTone,
-    UndoOutcome, TEXT_DEBOUNCE,
+    draky_config, App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit, ToastAction,
+    ToastTone, UndoOutcome, TEXT_DEBOUNCE,
 };
+use crate::overlay::anim::State as DrakyState;
 use crate::widgets::nav_item::Pane;
 
 pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
@@ -34,6 +35,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             state.settings_persisted = Some(loaded.clone());
             state.settings = Some(loaded.clone());
             state.refresh_tokens();
+            state.draky_preview.set_config(draky_config(&loaded));
             // Undo limits and the log level take effect at boot, not only
             // after the first save.
             if let Some(runtime) = state.runtime.as_ref() {
@@ -58,6 +60,14 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::TextChanged(field) => text_changed(state, field),
         Message::TextCommit => text_commit(state),
         Message::DrakyPositionReset => draky_position_reset(state),
+        Message::DrakyWave => {
+            state.draky_preview.wave();
+            iced::Task::none()
+        }
+        Message::DrakyPreviewTick => {
+            state.draky_preview.tick();
+            iced::Task::none()
+        }
         Message::ScopeDraftChanged(value) => {
             state.scope_draft = value;
             iced::Task::none()
@@ -188,6 +198,13 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
 
         Message::PaneSelected(pane) => {
             state.pane = pane;
+            // The Draky and About panes show an animated preview; restart it in
+            // the state each pane greets with — Draky idle, About waving.
+            match pane {
+                Pane::Draky => state.draky_preview.reset(DrakyState::Idle),
+                Pane::About => state.draky_preview.reset(DrakyState::Wave),
+                _ => {}
+            }
             iced::Task::none()
         }
         Message::FilterSelected(filter) => {
@@ -448,6 +465,10 @@ fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message>
     state.refresh_tokens();
     state.settings_dirty = true;
     sync_log_level(state);
+    // The Draky flags feed the preview engine.
+    if let Some(settings) = &state.settings {
+        state.draky_preview.set_config(draky_config(settings));
+    }
     maybe_start_save(state)
 }
 

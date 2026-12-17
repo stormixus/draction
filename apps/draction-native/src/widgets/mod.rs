@@ -8,6 +8,7 @@
 pub mod buttons;
 pub mod card;
 pub mod dialog;
+pub mod draction_sprite;
 pub mod icons;
 pub mod nav_item;
 pub mod pill;

@@ -20,6 +20,14 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
         // `!baseUrl || !initialized || !settings` in the React app.
         centered(tokens, tr(locale, "Initializing…"))
     } else {
+        // The Draky and About hero cards show the animated preview; compute the
+        // pose once (the static key frame under `reduce_motion`).
+        let reduce_motion = state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.reduce_motion);
+        let draky_pose = state.draky_preview.display_pose(reduce_motion);
+
         let body: El<'_> = match state.pane {
             Pane::Runs => views::runs::view(
                 tokens,
@@ -69,7 +77,11 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
             Pane::Draky => match state.settings.as_ref() {
                 Some(settings) => views::settings::draky::view(
                     tokens,
-                    views::settings::draky::DrakyView { settings, locale },
+                    views::settings::draky::DrakyView {
+                        settings,
+                        locale,
+                        pose: draky_pose,
+                    },
                 ),
                 None => settings_placeholder(tokens, locale, Pane::Draky),
             },
@@ -109,7 +121,10 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
             },
             Pane::About => views::settings::about::view(
                 tokens,
-                views::settings::about::AboutView { locale },
+                views::settings::about::AboutView {
+                    locale,
+                    pose: draky_pose,
+                },
             ),
         };
 

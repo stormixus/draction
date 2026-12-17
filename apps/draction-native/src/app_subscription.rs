@@ -7,12 +7,17 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use draction_app_core::DractionRuntime;
 use draction_events::EventBus;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::app::{App, Message, DROP_BATCH_WINDOW, TEXT_DEBOUNCE, TICK_INTERVAL};
+use crate::widgets::nav_item::Pane;
+
+/// The Draky preview's frame interval: 30 fps (~33 ms).
+const PREVIEW_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 pub fn subscription(state: &App) -> iced::Subscription<Message> {
     use iced::Subscription;
@@ -50,6 +55,17 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
     // that lands mid-typing is ignored instead of saving early.
     if state.text_edit.is_some() {
         subs.push(text_debounce_subscription());
+    }
+
+    // The Draky preview animates at 30 fps while a preview pane is visible. With
+    // `reduce_motion` on there is no tick and the view shows a static key frame.
+    if matches!(state.pane, Pane::Draky | Pane::About)
+        && !state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.reduce_motion)
+    {
+        subs.push(draky_preview_subscription());
     }
 
     // While the setting says "system", the theme follows the OS.
@@ -116,6 +132,19 @@ fn text_debounce_subscription() -> iced::Subscription<Message> {
         futures::stream::unfold((), |_| async {
             tokio::time::sleep(TEXT_DEBOUNCE).await;
             Some((Message::TextDebounceElapsed, ()))
+        })
+    })
+}
+
+/// A stream that ticks the Draky preview at 30 fps.
+///
+/// Only built while a preview pane is visible and motion is not reduced, so the
+/// tick stops as soon as the user leaves the pane.
+fn draky_preview_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(PREVIEW_FRAME_INTERVAL).await;
+            Some((Message::DrakyPreviewTick, ()))
         })
     })
 }

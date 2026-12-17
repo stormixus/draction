@@ -242,6 +242,7 @@ mod tests {
                 draky::DrakyView {
                     settings: &settings,
                     locale,
+                    pose: crate::overlay::anim::static_pose(crate::overlay::anim::State::Idle),
                 },
             );
             let _: El = safety::view(
@@ -268,7 +269,13 @@ mod tests {
                     locale,
                 },
             );
-            let _: El = about::view(&tokens, about::AboutView { locale });
+            let _: El = about::view(
+                &tokens,
+                about::AboutView {
+                    locale,
+                    pose: crate::overlay::anim::static_pose(crate::overlay::anim::State::Wave),
+                },
+            );
         }
     }
 

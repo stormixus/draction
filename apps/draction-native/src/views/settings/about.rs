@@ -1,18 +1,19 @@
 //! The About settings pane — ported from
 //! `components/settings/panes/AboutPane.tsx`.
 //!
-//! Two deliberate deviations, recorded in the step-3 progress file: the
-//! `DrakySprite` Lottie animation has no iced asset, so the hero holds a
-//! static Draky mark, and "Check for updates" says this build has no update
-//! channel instead of claiming the app is up to date.
+//! Two deliberate deviations, recorded in the step-3 progress file: the hero
+//! shows the animated Draky sprite (step 4-1 frames, step-4 engine) where React
+//! shows a Lottie `DrakySprite`, and "Check for updates" says this build has no
+//! update channel instead of claiming the app is up to date.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Background, Border, Fill};
 
 use crate::app::Message;
 use crate::i18n::{Locale, tr};
+use crate::overlay::anim::Pose;
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::{El, buttons, settings};
+use crate::widgets::{El, buttons, draction_sprite, settings};
 
 /// The app version, from the crate manifest.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,15 +22,17 @@ const ICED_VERSION: &str = "0.14";
 /// The database schema the React pane reports.
 const SCHEMA: &str = "v3 (2026-04-12)";
 
-/// The sprite frame — `DrakySprite size={110}`.
+/// The sprite frame — the iced hero keeps a fixed box where React has none.
 const SPRITE_BOX: f32 = 110.0;
-/// The static mark standing in for the sprite.
-const SPRITE_MARK: f32 = 44.0;
+/// The sprite inside the frame, sized to leave the tinted box visible.
+const SPRITE_SIZE: f32 = 96.0;
 
 /// The display state of the About pane.
 pub struct AboutView {
     /// Locale for labels.
     pub locale: Locale,
+    /// The animated preview pose for the hero card.
+    pub pose: Pose,
 }
 
 /// Render the About pane.
@@ -39,7 +42,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: AboutView) -> El<'a> {
     // The margin below the hero card, the same gap the Draky pane's hero
     // leaves before its first section; without it the System heading sits
     // against the card.
-    let hero = container(hero(tokens, locale))
+    let hero = container(hero(tokens, locale, state.pose))
         .width(Fill)
         .padding(iced::Padding {
             top: 0.0,
@@ -58,26 +61,13 @@ pub fn view<'a>(tokens: &'a Tokens, state: AboutView) -> El<'a> {
     .into()
 }
 
-/// The hero card: sprite frame, version heading, description and buttons.
-/// `mb-4 flex items-center gap-[18px] rounded-xl border border-border bg-surface p-5`.
-fn hero<'a>(tokens: &'a Tokens, locale: Locale) -> El<'a> {
-    // iced has no Lottie asset, so the frame holds a static Draky mark, the
-    // same stand-in the Draky pane's hero uses.
-    let mark = container(Space::new().width(SPRITE_MARK).height(SPRITE_MARK))
-        .width(SPRITE_MARK)
-        .height(SPRITE_MARK)
-        .style(move |_| iced::widget::container::Style {
-            background: Some(Background::Color(tokens.palette.draky)),
-            border: Border {
-                radius: radii::FULL.into(),
-                ..Border::default()
-            },
-            ..iced::widget::container::Style::default()
-        });
-
-    // Align, not `center_x`/`center_y`: the latter overwrite the fixed box
-    // with `Fill` and the frame would eat half the card.
-    let frame = container(mark)
+/// The hero card: animated sprite frame, version heading, description and
+/// buttons. `mb-4 flex items-center gap-[18px] rounded-xl border border-border bg-surface p-5`.
+fn hero<'a>(tokens: &'a Tokens, locale: Locale, pose: Pose) -> El<'a> {
+    // The animated sprite replaces the static mark; the frame keeps its tinted
+    // box and centers the sprite. Align, not `center_x`/`center_y`, which would
+    // overwrite the fixed box with `Fill`.
+    let frame = container(draction_sprite::pose_sprite(&pose, SPRITE_SIZE))
         .width(SPRITE_BOX)
         .height(SPRITE_BOX)
         .align_x(iced::alignment::Horizontal::Center)

@@ -13,8 +13,20 @@ use draction_app_core::{DractionRuntime, IngestResult, RunDetail, RuleSummary};
 use draction_domain::settings::Settings;
 
 use crate::i18n::Locale;
+use crate::overlay::anim::{Config, State as DrakyState};
+use crate::overlay::preview::DrakyPreview;
 use crate::theme::Tokens;
 use crate::widgets::nav_item::Pane;
+
+/// The engine flags the Draky preview reads from the settings.
+pub(crate) fn draky_config(settings: &Settings) -> Config {
+    Config {
+        idle_behaviors: settings.draky_idle_behaviors,
+        burp_on_success: settings.draky_burp_on_success,
+        file_type_munch: settings.draky_file_type_munch,
+        reduce_motion: settings.reduce_motion,
+    }
+}
 
 /// How long the app waits for a multi-file drop to finish arriving before
 /// ingesting. iced emits one `FileDropped` per file, so a batch has to be
@@ -352,6 +364,11 @@ pub enum Message {
     TextDebounceElapsed,
     /// The Draky hero card's "Reset position" button.
     DrakyPositionReset,
+    /// The Draky hero card's "Wave hello" button: greet, then settle to idle.
+    DrakyWave,
+    /// The 30 fps tick that advances the Draky preview while a preview pane is
+    /// visible and `reduce_motion` is off.
+    DrakyPreviewTick,
     /// The Safety pane's draft path for a new scope.
     ScopeDraftChanged(String),
     /// Append the draft path to `allowed_path_scopes`.
@@ -557,6 +574,9 @@ pub struct App {
     /// The in-flight drop batch.
     pub(crate) drop_batch: DropBatch,
 
+    /// The animated Draky preview behind the Draky and About hero cards.
+    pub draky_preview: DrakyPreview,
+
     /// Last tick instant, used to expire toasts and refresh relative times.
     pub now: DateTime<Utc>,
 
@@ -596,6 +616,7 @@ impl Default for App {
             undo_event_id: None,
             drop_hovering: false,
             drop_batch: DropBatch::default(),
+            draky_preview: DrakyPreview::new(Config::default(), DrakyState::Idle),
             now: Utc::now(),
             tokens_value: Tokens::default(),
         }
