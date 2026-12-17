@@ -3,12 +3,10 @@ use chrono::Utc;
 use draction_api::state::AppState;
 use draction_db::DractionDb;
 use draction_domain::ids;
-use draction_domain::rule::{Condition, Op, Rule, ThenAction};
 use draction_domain::settings::Settings;
-use draction_domain::workflow::{Workflow, WorkflowNode};
 use draction_engine::rule_engine::{self, EvalCtx};
-use draction_engine::workflow_engine::WorkflowEngine;
 use draction_events::{Envelope, EventBus};
+use draction_inbox::ingest::Conflict;
 use draction_inbox::undo::{UndoEntry, UndoStack};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,10 +15,17 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+pub mod rules;
+pub mod runs;
+pub mod settings_ops;
+pub mod store;
+pub mod undo;
 pub mod watcher;
 
+pub use runs::{RunDetail, RunOutcome};
+pub use undo::UndoPath;
+
 const LARGE_FILE_THRESHOLD: u64 = 100 * 1024 * 1024; // 100 MB
-const CHUNK_SIZE: usize = 1024 * 1024; // 1 MB
 
 #[derive(Clone)]
 pub struct DractionRuntime {
@@ -74,6 +79,22 @@ pub struct RunSummary {
     pub artifacts_json: Option<String>,
 }
 
+impl From<draction_db::db::RunRow> for RunSummary {
+    fn from(row: draction_db::db::RunRow) -> Self {
+        Self {
+            id: row.id,
+            event_id: row.event_id,
+            rule_id: row.rule_id,
+            workflow_id: row.workflow_id,
+            status: row.status,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            error_json: row.error_json,
+            artifacts_json: row.artifacts_json,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleSummary {
     pub id: String,
@@ -93,6 +114,17 @@ impl DractionRuntime {
     }
 
     pub async fn bootstrap_with_base(base_dir: PathBuf) -> Result<Self> {
+        Self::bootstrap_with_base_and_port(base_dir, 9400).await
+    }
+
+    /// Bootstrap against `base_dir`, starting the API server from `start_port`.
+    ///
+    /// Tests that bootstrap several runtimes in one process need distinct
+    /// starting ports; the server still walks upward if a port is taken.
+    pub async fn bootstrap_with_base_and_port(
+        base_dir: PathBuf,
+        start_port: u16,
+    ) -> Result<Self> {
         tokio::fs::create_dir_all(&base_dir)
             .await
             .with_context(|| format!("Create {}", base_dir.display()))?;
@@ -121,7 +153,7 @@ impl DractionRuntime {
             watcher_tx: Arc::new(Mutex::new(Some(watcher_tx))),
         };
 
-        let api_port = draction_api::start_server(9400, state).await?;
+        let api_port = draction_api::start_server(start_port, state).await?;
 
         // Build runtime and spawn the watcher path consumer
         let runtime = Self {
@@ -143,41 +175,32 @@ impl DractionRuntime {
             }
         });
 
-        ensure_rules(&runtime.base_dir).await?;
-        ensure_workflows(&runtime.base_dir).await?;
+        store::ensure_rules(&runtime.base_dir).await?;
+        store::ensure_workflows(&runtime.base_dir).await?;
+
+        // Undo limits are user settings; apply whatever is persisted right away.
+        let settings = Settings::load(&runtime.base_dir).await?;
+        runtime.apply_undo_limits(&settings);
 
         Ok(runtime)
     }
 
-    pub fn list_runs(&self, limit: u32, offset: u32) -> Result<Vec<RunSummary>> {
-        let rows = self.db.list_runs(None, limit, offset)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| RunSummary {
-                id: row.id,
-                event_id: row.event_id,
-                rule_id: row.rule_id,
-                workflow_id: row.workflow_id,
-                status: row.status,
-                started_at: row.started_at,
-                finished_at: row.finished_at,
-                error_json: row.error_json,
-                artifacts_json: row.artifacts_json,
-            })
-            .collect())
+    /// Subscribe to the shared event bus (WebSocket-shaped envelopes).
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Envelope> {
+        self.event_bus.subscribe()
     }
 
-    pub async fn list_rules(&self) -> Result<Vec<RuleSummary>> {
-        Ok(ensure_rules(&self.base_dir)
-            .await?
+    /// Expand a user-facing path against the runtime base dir.
+    pub fn expand_path(&self, path: &str) -> PathBuf {
+        store::expand_path(&self.base_dir, path)
+    }
+
+    pub fn list_runs(&self, limit: u32, offset: u32) -> Result<Vec<RunSummary>> {
+        Ok(self
+            .db
+            .list_runs(None, limit, offset)?
             .into_iter()
-            .map(|rule| RuleSummary {
-                workflow_id: rule.then.workflow_id,
-                id: rule.id,
-                name: rule.name,
-                enabled: rule.enabled,
-                order_index: rule.order_index,
-            })
+            .map(RunSummary::from)
             .collect())
     }
 
@@ -186,9 +209,12 @@ impl DractionRuntime {
         paths: Vec<PathBuf>,
         progress: Option<ProgressSender>,
     ) -> Result<Vec<IngestResult>> {
-        let rules = ensure_rules(&self.base_dir).await?;
-        let workflows = ensure_workflows(&self.base_dir).await?;
-        let inbox = draction_inbox::ingest::inbox_dir(&self.base_dir);
+        let settings = self.load_settings().await?;
+        let conflict = Conflict::parse(&settings.conflict_resolution);
+        let inbox = draction_inbox::ingest::resolve_inbox_dir(
+            &self.base_dir,
+            settings.date_subfolders,
+        );
 
         let mut all_files = Vec::new();
         for path in paths {
@@ -210,299 +236,262 @@ impl DractionRuntime {
 
         for src in all_files {
             let runtime = self.clone();
-            let rules = rules.clone();
-            let workflows = workflows.clone();
+            let settings = settings.clone();
             let inbox = inbox.clone();
             let sem = semaphore.clone();
             let progress = progress.clone();
 
             join_set.spawn(async move {
-                let _permit = sem.acquire().await.unwrap();
-
-                let original_name = src
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-
-                let src_size = tokio::fs::metadata(&src)
-                    .await
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-
-                // Check file size limit
-                let settings = Settings::load(&runtime.base_dir).await.unwrap_or_default();
-                let max_bytes = settings.max_file_size_mb * 1024 * 1024;
-                if src_size > max_bytes {
-                    let size_str = if src_size >= 1024 * 1024 * 1024 {
-                        format!("{:.1} GB", src_size as f64 / (1024.0 * 1024.0 * 1024.0))
-                    } else if src_size >= 1024 * 1024 {
-                        format!("{:.1} MB", src_size as f64 / (1024.0 * 1024.0))
-                    } else {
-                        format!("{} KB", src_size / 1024)
-                    };
-                    let msg = format!(
-                        "File '{}' ({}) exceeds max size ({} MB)",
-                        original_name, size_str, settings.max_file_size_mb,
-                    );
-                    runtime.event_bus.emit(Envelope {
-                        channel: "errors".to_string(),
-                        payload: json!({
-                            "type": "FILE_TOO_LARGE",
-                            "file": original_name,
-                            "size_bytes": src_size,
-                            "max_bytes": max_bytes,
-                            "message": msg,
-                        }),
-                    });
-                    return Ok(IngestResult {
-                        original: original_name,
-                        inbox_path: String::new(),
-                        size_bytes: src_size,
-                        sha256: String::new(),
-                        action: Some(msg),
-                    });
-                }
-
-                // Copy to inbox: use chunked copy for large files, fast path for small
-                let dest = if src_size > LARGE_FILE_THRESHOLD && progress.is_some() {
-                    let file_name = src.file_name().unwrap_or_default();
-                    let dest_path = inbox.join(file_name);
-                    tokio::fs::create_dir_all(&inbox)
-                        .await
-                        .with_context(|| format!("Create inbox dir {}", inbox.display()))?;
-                    copy_with_progress(&src, &dest_path, progress.as_ref().unwrap()).await?;
-                    dest_path
-                } else {
-                    draction_inbox::ingest::ingest_file(&src, &inbox, true)
-                        .await
-                        .with_context(|| format!("Ingest failed for {}", src.display()))?
+                let Ok(_permit) = sem.acquire().await else {
+                    anyhow::bail!("Ingest semaphore closed for {}", src.display());
                 };
-
-                let sha256 = draction_inbox::file_ops::compute_sha256(&dest).await?;
-                let size = draction_inbox::file_ops::file_size(&dest).await?;
-                let ext = src
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-
-                let event_id = ids::new_event_id();
-
-                // Push undo entry
-                {
-                    let entry = UndoEntry {
-                        event_id: event_id.clone(),
-                        src_path: src.to_string_lossy().to_string(),
-                        dst_path: dest.to_string_lossy().to_string(),
-                        is_copy: true,
-                        created_at: Utc::now(),
-                    };
-                    if let Ok(mut stack) = runtime.undo_stack.lock() {
-                        stack.push(entry);
-                    }
-                }
-
-                let occurred_at = Utc::now().to_rfc3339();
-                let files_payload = json!([{
-                    "path": dest.to_string_lossy(),
-                    "name": original_name,
-                    "ext": ext,
-                    "sizeBytes": size,
-                    "sha256": sha256,
-                }]);
-                let source_payload = json!({
-                    "kind": "desktop_drop",
-                    "deviceName": std::env::var("HOSTNAME")
-                        .unwrap_or_else(|_| "localhost".to_string()),
-                    "ip": "127.0.0.1",
-                });
-
-                runtime.db.insert_event(
-                    &event_id,
-                    &occurred_at,
-                    &source_payload.to_string(),
-                    &files_payload.to_string(),
-                )?;
-
-                runtime.event_bus.emit(Envelope {
-                    channel: "events".to_string(),
-                    payload: json!({
-                        "type": "EVENT_INGESTED",
-                        "eventId": event_id,
-                        "time": occurred_at,
-                        "source": source_payload,
-                        "files": files_payload,
-                    }),
-                });
-
-                let eval_ctx = build_eval_ctx(&original_name, &ext, size);
-                let action_desc: Option<String>;
-
-                if let Some(rule) = rule_engine::match_first_rule(&rules, &eval_ctx) {
-                    if let Some(workflow) =
-                        workflows.iter().find(|wf| wf.id == rule.then.workflow_id)
-                    {
-                        let run_id = ids::new_run_id();
-                        let started_at = Utc::now().to_rfc3339();
-
-                        runtime.db.insert_run(
-                            &run_id,
-                            &event_id,
-                            &rule.id,
-                            &workflow.id,
-                            "running",
-                            &started_at,
-                        )?;
-
-                        runtime.event_bus.emit(Envelope {
-                            channel: "events".to_string(),
-                            payload: json!({
-                                "type": "RUN_STARTED",
-                                "runId": run_id,
-                                "eventId": event_id,
-                                "ruleId": rule.id,
-                                "workflowId": workflow.id,
-                                "startedAt": started_at,
-                            }),
-                        });
-
-                        let registry = draction_engine::default_registry();
-                        let engine = WorkflowEngine::new(registry);
-                        let work_dir = dest.to_string_lossy().to_string();
-                        match engine
-                            .execute(&run_id, &event_id, workflow, &work_dir)
-                            .await
-                        {
-                            Ok(()) => {
-                                let summary = format!("{} -> {}", rule.name, workflow.name);
-                                action_desc = Some(summary.clone());
-                                runtime.db.update_run_status(
-                                    &run_id,
-                                    "completed",
-                                    Some(&Utc::now().to_rfc3339()),
-                                    None,
-                                    Some("[]"),
-                                )?;
-                                runtime.event_bus.emit(Envelope {
-                                    channel: "events".to_string(),
-                                    payload: json!({
-                                        "type": "RUN_FINISHED",
-                                        "runId": run_id,
-                                        "eventId": event_id,
-                                        "ruleId": rule.id,
-                                        "workflowId": workflow.id,
-                                        "summary": summary,
-                                        "artifacts": [],
-                                    }),
-                                });
-                            }
-                            Err(error) => {
-                                let error_payload = json!({
-                                    "code": "WORKFLOW_ERROR",
-                                    "message": error.to_string(),
-                                    "retryable": false,
-                                });
-                                action_desc = Some(format!("{} failed: {}", rule.name, error));
-                                runtime.db.update_run_status(
-                                    &run_id,
-                                    "failed",
-                                    Some(&Utc::now().to_rfc3339()),
-                                    Some(&error_payload.to_string()),
-                                    Some("[]"),
-                                )?;
-                                runtime.event_bus.emit(Envelope {
-                                    channel: "events".to_string(),
-                                    payload: json!({
-                                        "type": "RUN_FAILED",
-                                        "runId": run_id,
-                                        "eventId": event_id,
-                                        "ruleId": rule.id,
-                                        "workflowId": workflow.id,
-                                        "failedNodeId": null,
-                                        "error": error_payload,
-                                        "partialArtifacts": [],
-                                    }),
-                                });
-                            }
-                        }
-                    } else {
-                        action_desc =
-                            Some(format!("Workflow not found: {}", rule.then.workflow_id));
-                    }
-                } else {
-                    action_desc = Some("No matching rule - kept in Inbox".to_string());
-                }
-
-                Ok(IngestResult {
-                    original: original_name,
-                    inbox_path: dest.to_string_lossy().to_string(),
-                    size_bytes: size,
-                    sha256,
-                    action: action_desc,
-                })
+                ingest_one(&runtime, &src, &inbox, &settings, conflict, progress).await
             });
         }
 
         let mut results = Vec::new();
+        let mut first_error: Option<anyhow::Error> = None;
         while let Some(outcome) = join_set.join_next().await {
             match outcome {
                 Ok(Ok(result)) => results.push(result),
                 Ok(Err(e)) => {
                     tracing::error!("File ingest failed: {e:#}");
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
                 }
                 Err(join_err) => {
                     tracing::error!("Ingest task panicked: {join_err}");
+                    if first_error.is_none() {
+                        first_error = Some(anyhow::anyhow!("Ingest task panicked: {join_err}"));
+                    }
                 }
             }
+        }
+
+        if results.is_empty() {
+            if let Some(e) = first_error {
+                return Err(e.context("All file ingests failed"));
+            }
+            anyhow::bail!("No files found in the dropped items");
         }
 
         Ok(results)
     }
 }
 
-async fn copy_with_progress(src: &Path, dest: &Path, sender: &ProgressSender) -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let file_name = src
+#[allow(clippy::too_many_arguments)]
+async fn ingest_one(
+    runtime: &DractionRuntime,
+    src: &Path,
+    inbox: &Path,
+    settings: &Settings,
+    conflict: Conflict,
+    progress: Option<ProgressSender>,
+) -> Result<IngestResult> {
+    let original_name = src
         .file_name()
-        .unwrap_or_default()
+        .context("dropped path has no file name")?
         .to_string_lossy()
         .to_string();
 
-    let metadata = tokio::fs::metadata(src).await?;
-    let total_bytes = metadata.len();
+    let src_size = tokio::fs::metadata(src).await.map(|m| m.len()).unwrap_or(0);
 
-    let mut reader = tokio::fs::File::open(src).await?;
-    let mut writer = tokio::fs::File::create(dest).await?;
+    let max_bytes = settings.max_file_size_mb.saturating_mul(1024 * 1024);
+    if src_size > max_bytes {
+        return Ok(reject_oversized(runtime, &original_name, src_size, max_bytes, settings));
+    }
 
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut bytes_copied: u64 = 0;
+    tokio::fs::create_dir_all(inbox).await?;
 
-    loop {
-        let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        writer.write_all(&buf[..n]).await?;
-        bytes_copied += n as u64;
-
-        let percent = if total_bytes > 0 {
-            (bytes_copied as f64 / total_bytes as f64) * 100.0
-        } else {
-            100.0
-        };
-
-        let _ = sender.send(IngestProgress {
-            file_name: file_name.clone(),
-            bytes_copied,
-            total_bytes,
-            percent,
+    // A file dropped from the Inbox can resolve to itself: source and dest are
+    // the same file. Copying onto itself truncates it, and delete-source then
+    // removes it. Detect this before reserving anything and keep the file.
+    let inbox_path = draction_inbox::ingest::resolve_inbox_dir(&runtime.base_dir, settings.date_subfolders);
+    let preferred_dest = inbox_path.join(&original_name);
+    if same_file(src, &preferred_dest).await? {
+        tracing::info!(path = %src.display(), "Source and destination are the same file; keeping it in place");
+        let sha256 = draction_inbox::file_ops::compute_sha256(src).await?;
+        let size = draction_inbox::file_ops::file_size(src).await?;
+        return Ok(IngestResult {
+            original: original_name,
+            inbox_path: preferred_dest.to_string_lossy().to_string(),
+            size_bytes: size,
+            sha256,
+            action: Some("Already in the Inbox — kept in place".to_string()),
         });
     }
 
-    writer.flush().await?;
-    Ok(())
+    // Both paths must go through the same destination naming so a large file
+    // never silently overwrites an existing inbox entry.
+    let dest = match draction_inbox::ingest::resolve_dest(inbox, src, conflict)? {
+        Some(dest) => dest,
+        None => {
+            tracing::info!(path = %src.display(), "Conflict policy 'skip' kept the source in place");
+            return Ok(IngestResult {
+                original: original_name,
+                inbox_path: String::new(),
+                size_bytes: src_size,
+                sha256: String::new(),
+                action: Some("Skipped: a file with this name is already in the Inbox".to_string()),
+            });
+        }
+    };
+
+    if let Err(e) = copy_into(src, &dest, src_size, progress.as_ref()).await {
+        // The reservation is an empty file; remove it so the slot is free again.
+        draction_inbox::ingest::free_name::remove_empty(&dest);
+        return Err(e);
+    }
+
+    let sha256 = draction_inbox::file_ops::compute_sha256(&dest).await?;
+    let size = draction_inbox::file_ops::file_size(&dest).await?;
+    let ext = src
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+
+    let event_id = ids::new_event_id();
+
+    // `delete_source_after_ingest` turns the ingest into a verified move: the
+    // source only goes away once the inbox copy hashes identically.
+    let delete_source = settings.delete_source_after_ingest
+        && src_size > 0
+        && sha256 == draction_inbox::file_ops::compute_sha256(src).await?;
+
+    let is_copy = !delete_source;
+    {
+        let entry = UndoEntry {
+            event_id: event_id.clone(),
+            src_path: src.to_string_lossy().to_string(),
+            dst_path: dest.to_string_lossy().to_string(),
+            is_copy,
+            created_at: Utc::now(),
+        };
+        if let Ok(mut stack) = runtime.undo_stack.lock() {
+            stack.push(entry);
+        }
+    }
+
+    if delete_source {
+        // A failure to remove the source must not abort the run: log it, mark
+        // the undo entry as a copy, and continue.
+        if let Err(e) = tokio::fs::remove_file(src).await {
+            tracing::error!(path = %src.display(), error = %e, "Failed to remove source after ingest");
+            if let Ok(mut stack) = runtime.undo_stack.lock() {
+                stack.set_is_copy(&event_id, true);
+            }
+        }
+    }
+
+    let occurred_at = Utc::now().to_rfc3339();
+    let files_payload = json!([{
+        "path": dest.to_string_lossy(),
+        "name": original_name,
+        "ext": ext,
+        "sizeBytes": size,
+        "sha256": sha256,
+    }]);
+    let source_payload = json!({
+        "kind": "desktop_drop",
+        "deviceName": std::env::var("HOSTNAME")
+            .unwrap_or_else(|_| "localhost".to_string()),
+        "ip": "127.0.0.1",
+    });
+
+    runtime.db.insert_event(
+        &event_id,
+        &occurred_at,
+        &source_payload.to_string(),
+        &files_payload.to_string(),
+    )?;
+
+    runtime.event_bus.emit(Envelope {
+        channel: "events".to_string(),
+        payload: json!({
+            "type": "EVENT_INGESTED",
+            "eventId": event_id,
+            "time": occurred_at,
+            "source": source_payload,
+            "files": files_payload,
+        }),
+    });
+
+    let action_desc = run_matched_rule(runtime, &event_id, &original_name, &ext, size, &dest).await;
+
+    Ok(IngestResult {
+        original: original_name,
+        inbox_path: dest.to_string_lossy().to_string(),
+        size_bytes: size,
+        sha256,
+        action: action_desc,
+    })
+}
+
+async fn run_matched_rule(
+    runtime: &DractionRuntime,
+    event_id: &str,
+    original_name: &str,
+    ext: &str,
+    size: u64,
+    dest: &Path,
+) -> Option<String> {
+    let rules = store::ensure_rules(&runtime.base_dir).await.ok()?;
+    let workflows = store::ensure_workflows(&runtime.base_dir).await.ok()?;
+
+    let eval_ctx = build_eval_ctx(original_name, ext, size);
+    let Some(rule) = rule_engine::match_first_rule(&rules, &eval_ctx) else {
+        return Some("No matching rule - kept in Inbox".to_string());
+    };
+
+    let Some(workflow) = workflows.iter().find(|wf| wf.id == rule.then.workflow_id) else {
+        return Some(format!("Workflow not found: {}", rule.then.workflow_id));
+    };
+
+    let outcome = runtime
+        .execute_run(&ids::new_run_id(), event_id, rule, workflow, dest)
+        .await
+        .ok()?;
+
+    outcome.action
+}
+
+fn reject_oversized(
+    runtime: &DractionRuntime,
+    original_name: &str,
+    src_size: u64,
+    max_bytes: u64,
+    settings: &Settings,
+) -> IngestResult {
+    let size_str = if src_size >= 1024 * 1024 * 1024 {
+        format!("{:.1} GB", src_size as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if src_size >= 1024 * 1024 {
+        format!("{:.1} MB", src_size as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", src_size / 1024)
+    };
+    let msg = format!(
+        "File '{}' ({}) exceeds max size ({} MB)",
+        original_name, size_str, settings.max_file_size_mb,
+    );
+    runtime.event_bus.emit(Envelope {
+        channel: "errors".to_string(),
+        payload: json!({
+            "type": "FILE_TOO_LARGE",
+            "file": original_name,
+            "size_bytes": src_size,
+            "max_bytes": max_bytes,
+            "message": msg,
+        }),
+    });
+    IngestResult {
+        original: original_name.to_string(),
+        inbox_path: String::new(),
+        size_bytes: src_size,
+        sha256: String::new(),
+        action: Some(msg),
+    }
 }
 
 async fn collect_files(path: &Path) -> Result<Vec<PathBuf>> {
@@ -535,128 +524,54 @@ async fn collect_files(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn rules_path(base: &Path) -> PathBuf {
-    base.join("rules.json")
-}
-
-fn workflows_path(base: &Path) -> PathBuf {
-    base.join("workflows.json")
-}
-
-async fn ensure_rules(base: &Path) -> Result<Vec<Rule>> {
-    let path = rules_path(base);
-    if !path.exists() {
-        let defaults = default_rules();
-        tokio::fs::write(&path, serde_json::to_string_pretty(&defaults)?).await?;
-        return Ok(defaults);
-    }
-
-    let data = tokio::fs::read_to_string(&path).await?;
-    Ok(serde_json::from_str(&data)?)
-}
-
-async fn ensure_workflows(base: &Path) -> Result<Vec<Workflow>> {
-    let path = workflows_path(base);
-    if !path.exists() {
-        let defaults = default_workflows();
-        tokio::fs::write(&path, serde_json::to_string_pretty(&defaults)?).await?;
-        return Ok(defaults);
-    }
-
-    let data = tokio::fs::read_to_string(&path).await?;
-    Ok(serde_json::from_str(&data)?)
-}
-
-fn default_rules() -> Vec<Rule> {
-    vec![
-        Rule {
-            id: "rule_images_to_photos".to_string(),
-            name: "Images -> Photos".to_string(),
-            enabled: true,
-            order_index: 0,
-            when: Condition::Predicate {
-                field: "ext".to_string(),
-                op: Op::In,
-                value: json!([
-                    "jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "tiff", "heic"
-                ]),
-            },
-            then: ThenAction {
-                workflow_id: "wf_move_to_photos".to_string(),
-            },
-        },
-        Rule {
-            id: "rule_videos_to_videos".to_string(),
-            name: "Videos -> Videos".to_string(),
-            enabled: true,
-            order_index: 1,
-            when: Condition::Predicate {
-                field: "ext".to_string(),
-                op: Op::In,
-                value: json!(["mp4", "mov", "avi", "mkv", "webm", "m4v"]),
-            },
-            then: ThenAction {
-                workflow_id: "wf_move_to_videos".to_string(),
-            },
-        },
-        Rule {
-            id: "rule_docs_to_documents".to_string(),
-            name: "Documents -> Documents".to_string(),
-            enabled: true,
-            order_index: 2,
-            when: Condition::Predicate {
-                field: "ext".to_string(),
-                op: Op::In,
-                value: json!([
-                    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv"
-                ]),
-            },
-            then: ThenAction {
-                workflow_id: "wf_move_to_documents".to_string(),
-            },
-        },
-    ]
-}
-
-fn default_workflows() -> Vec<Workflow> {
-    vec![
-        Workflow {
-            id: "wf_move_to_photos".to_string(),
-            name: "Move to Photos".to_string(),
-            nodes: vec![WorkflowNode {
-                id: "n1".to_string(),
-                node_type: "move".to_string(),
-                params: json!({ "dest": "~/Draction/Photos" }),
-            }],
-            edges: vec![],
-        },
-        Workflow {
-            id: "wf_move_to_videos".to_string(),
-            name: "Move to Videos".to_string(),
-            nodes: vec![WorkflowNode {
-                id: "n1".to_string(),
-                node_type: "move".to_string(),
-                params: json!({ "dest": "~/Draction/Videos" }),
-            }],
-            edges: vec![],
-        },
-        Workflow {
-            id: "wf_move_to_documents".to_string(),
-            name: "Move to Documents".to_string(),
-            nodes: vec![WorkflowNode {
-                id: "n1".to_string(),
-                node_type: "move".to_string(),
-                params: json!({ "dest": "~/Draction/Documents" }),
-            }],
-            edges: vec![],
-        },
-    ]
-}
-
 fn build_eval_ctx(name: &str, ext: &str, size: u64) -> EvalCtx {
     let mut ctx: EvalCtx = HashMap::new();
     ctx.insert("name".to_string(), json!(name));
     ctx.insert("ext".to_string(), json!(ext));
     ctx.insert("size_bytes".to_string(), json!(size));
     ctx
+}
+
+/// True when `a` and `b` refer to the same file (canonicalized).
+/// Returns false when either path does not exist.
+async fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    let ca = match tokio::fs::canonicalize(a).await {
+        Ok(p) => p,
+        Err(_) => return Ok(false),
+    };
+    let cb = match tokio::fs::canonicalize(b).await {
+        Ok(p) => p,
+        Err(_) => return Ok(false),
+    };
+    Ok(ca == cb)
+}
+
+/// Copy `src` into the reserved `dest`, honouring the large-file progress path.
+async fn copy_into(
+    src: &Path,
+    dest: &Path,
+    src_size: u64,
+    progress: Option<&ProgressSender>,
+) -> Result<()> {
+    if src_size > LARGE_FILE_THRESHOLD && let Some(sender) = progress {
+        draction_inbox::ingest::copy_to(src, dest, |bytes_copied, total_bytes| {
+            let _ = sender.send(IngestProgress {
+                file_name: dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                bytes_copied,
+                total_bytes,
+                percent: if total_bytes > 0 {
+                    (bytes_copied as f64 / total_bytes as f64) * 100.0
+                } else {
+                    100.0
+                },
+            });
+        })
+        .await?;
+        return Ok(());
+    }
+    tokio::fs::copy(src, dest).await?;
+    Ok(())
 }

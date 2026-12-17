@@ -30,8 +30,11 @@ impl NodeExecutor for CopyNode {
 
         tokio::fs::create_dir_all(&dest_dir).await?;
 
-        let file_name = src.file_name().unwrap_or_default();
-        let dest_file = dest_dir.join(file_name);
+        let file_name = src.file_name().unwrap_or_default().to_string_lossy();
+        // Never clobber an existing file in the destination folder: reserve a
+        // free name atomically and report the real path in the artifact.
+        let dest_file = draction_inbox::ingest::free_name::reserve(&dest_dir, &file_name, &[])
+            .map_err(|e| anyhow::anyhow!("copy node: cannot reserve destination: {e}"))?;
 
         tokio::fs::copy(src, &dest_file).await?;
 

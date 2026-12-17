@@ -67,7 +67,7 @@ async fn test_ingest_creates_event() {
     assert!(results[0].inbox_path.contains("Inbox"));
 
     // Verify event exists in DB
-    let runs = runtime.list_runs(10).unwrap();
+    let runs = runtime.list_runs(10, 0).unwrap();
     assert!(!runs.is_empty());
 }
 
@@ -100,8 +100,9 @@ async fn test_undo_after_ingest() {
         .await
         .unwrap();
 
-    let events: Vec<serde_json::Value> = events_resp.json().await.unwrap();
-    if let Some(event) = events.first() {
+    let events: serde_json::Value = events_resp.json().await.unwrap();
+    let items = events["items"].as_array().cloned().unwrap_or_default();
+    if let Some(event) = items.first() {
         let event_id = event["id"].as_str().unwrap();
 
         let undo_url = format!(

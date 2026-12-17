@@ -45,11 +45,11 @@ impl FolderWatcher {
 
         // Set up filesystem watcher
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            if let Ok(event) = res {
-                if matches!(event.kind, EventKind::Create(_)) {
-                    for path in event.paths {
-                        let _ = tx.blocking_send(path);
-                    }
+            if let Ok(event) = res
+                && matches!(event.kind, EventKind::Create(_))
+            {
+                for path in event.paths {
+                    let _ = tx.blocking_send(path);
                 }
             }
         })?;

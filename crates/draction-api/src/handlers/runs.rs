@@ -106,9 +106,25 @@ pub async fn retry(
     let engine = WorkflowEngine::new(registry);
 
     match engine.execute(&id, &run.event_id, &workflow, &work_dir).await {
-        Ok(()) => {
+        Ok(artifacts) => {
+            let payload: Vec<serde_json::Value> = artifacts
+                .iter()
+                .map(|a| {
+                    json!({
+                        "kind": a.kind,
+                        "path": a.path,
+                        "url": a.url,
+                    })
+                })
+                .collect();
             let now = Utc::now().to_rfc3339();
-            if let Err(e) = state.db.update_run_status(&id, "completed", Some(&now), None, Some("[]")) {
+            let artifacts_json = match serde_json::to_string(&payload) {
+                Ok(s) => s,
+                Err(e) => {
+                    return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response()
+                }
+            };
+            if let Err(e) = state.db.update_run_status(&id, "completed", Some(&now), None, Some(&artifacts_json)) {
                 return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response();
             }
         }

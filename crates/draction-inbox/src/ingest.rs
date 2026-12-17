@@ -1,38 +1,377 @@
-use anyhow::Result;
-use std::path::{Path, PathBuf};
+use anyhow::{Context, Result};
 use chrono::Utc;
+use std::path::{Path, PathBuf};
 
-/// Returns the inbox directory for today: ~/Draction/Inbox/YYYY-MM-DD/
-pub fn inbox_dir(base: &Path) -> PathBuf {
-    let date = Utc::now().format("%Y-%m-%d").to_string();
-    base.join("Inbox").join(date)
+/// Shared free-name reservation helpers used by every ingest/move/copy path.
+pub mod free_name {
+    use anyhow::Result;
+    use std::fs::{OpenOptions, metadata};
+    use std::path::{Path, PathBuf};
+
+    /// True when `path` exists as a file (or symlink to one).
+    pub fn exists(path: &Path) -> bool {
+        metadata(path).is_ok()
+    }
+
+    /// Atomically create an empty file at `path`, failing when it already exists.
+    pub fn create_new(path: &Path) -> std::io::Result<()> {
+        OpenOptions::new().create_new(true).write(true).open(path)?;
+        Ok(())
+    }
+
+    /// Remove an empty reserved file, ignoring errors.
+    pub fn remove_empty(path: &Path) {
+        if metadata(path).map(|m| m.len() == 0).unwrap_or(false) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Split `file_name` into (stem, extension) the way `name_N.ext` needs it.
+    pub fn split_name(file_name: &str) -> (&str, Option<&str>) {
+        match file_name.rfind('.') {
+            Some(dot) if dot > 0 => (&file_name[..dot], Some(&file_name[dot + 1..])),
+            _ => (file_name, None),
+        }
+    }
+
+    /// Atomically reserve a free name in `dir` starting from `file_name`.
+    ///
+    /// Tries `file_name` first, then `name_1.ext`, `name_2.ext`, ... Returns
+    /// the reserved path. `skip_names` skips specific names (used by the
+    /// Overwrite policy so the first same-named file keeps the plain name).
+    pub fn reserve(dir: &Path, file_name: &str, skip_names: &[&str]) -> Result<PathBuf> {
+        let (stem, ext) = split_name(file_name);
+        for i in 0..1_000_000u32 {
+            let name = if i == 0 {
+                file_name.to_string()
+            } else {
+                match ext {
+                    Some(e) => format!("{stem}_{i}.{e}"),
+                    None => format!("{stem}_{i}"),
+                }
+            };
+            if skip_names.contains(&name.as_str()) {
+                continue;
+            }
+            let path = dir.join(&name);
+            match create_new(&path) {
+                Ok(()) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(anyhow::Error::new(e).context(format!("Reserve {}", path.display())))
+                }
+            }
+        }
+        anyhow::bail!("No free name available in {}", dir.display())
+    }
+}
+
+/// How to handle a name collision inside the inbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Conflict {
+    /// Keep the original name and add an `_N` suffix until the slot is free.
+    #[default]
+    Rename,
+    /// Keep the original name and append a timestamp before the extension.
+    AppendTimestamp,
+    /// Replace whatever is already there.
+    Overwrite,
+    /// Do not ingest; the caller returns `None`.
+    Skip,
+}
+
+impl Conflict {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "rename" => Self::Rename,
+            "overwrite" => Self::Overwrite,
+            "skip" => Self::Skip,
+            // "append_timestamp" is the default stored in settings.json.
+            _ => Self::AppendTimestamp,
+        }
+    }
+}
+
+/// Resolve the inbox directory honouring `date_subfolders`.
+pub fn resolve_inbox_dir(base: &Path, date_subfolders: bool) -> PathBuf {
+    let root = base.join("Inbox");
+    if date_subfolders {
+        root.join(Utc::now().format("%Y-%m-%d").to_string())
+    } else {
+        root
+    }
 }
 
 /// Move or copy a file into the inbox directory.
-pub async fn ingest_file(src: &Path, inbox: &Path, copy_mode: bool) -> Result<PathBuf> {
-    tokio::fs::create_dir_all(inbox).await?;
-    let dest = resolve_dest(inbox, src)?;
-    if copy_mode {
-        tokio::fs::copy(src, &dest).await?;
-    } else {
-        tokio::fs::rename(src, &dest).await?;
+///
+/// Returns `Ok(None)` when `conflict` is [`Conflict::Skip`] and the name is taken.
+pub async fn ingest_file(
+    src: &Path,
+    inbox: &Path,
+    copy_mode: bool,
+    conflict: Conflict,
+) -> Result<Option<PathBuf>> {
+    tokio::fs::create_dir_all(inbox)
+        .await
+        .with_context(|| format!("Create inbox dir {}", inbox.display()))?;
+    let Some(dest) = resolve_dest(inbox, src, conflict)? else {
+        return Ok(None);
+    };
+    // `resolve_dest` reserved an empty file at `dest`; fill it and remove the
+    // reservation if the copy fails.
+    if let Err(e) = place_file(src, &dest, copy_mode).await {
+        free_name::remove_empty(&dest);
+        return Err(e);
     }
-    Ok(dest)
+    Ok(Some(dest))
 }
 
-/// Resolve destination path, adding numeric suffix on collision.
-fn resolve_dest(inbox: &Path, src: &Path) -> Result<PathBuf> {
-    let name = src.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = src.extension().map(|e| e.to_string_lossy().to_string());
-    let mut dest = inbox.join(src.file_name().unwrap_or_default());
-    let mut i = 1u32;
-    while dest.exists() {
-        let new_name = match &ext {
-            Some(e) => format!("{name}_{i}.{e}"),
-            None => format!("{name}_{i}"),
-        };
-        dest = inbox.join(new_name);
-        i += 1;
+/// Copy a file to `dest`, which must already be a free slot, reporting progress.
+pub async fn copy_to(
+    src: &Path,
+    dest: &Path,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let total_bytes = tokio::fs::metadata(src).await?.len();
+    let mut reader = tokio::fs::File::open(src).await?;
+    let mut writer = tokio::fs::File::create(dest).await?;
+
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut bytes_copied: u64 = 0;
+
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n]).await?;
+        bytes_copied += n as u64;
+        on_progress(bytes_copied.min(total_bytes), total_bytes);
     }
-    Ok(dest)
+
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Reserve a free destination for `src` inside `inbox`.
+///
+/// Returns `Ok(None)` when [`Conflict::Skip`] applies. The reservation is
+/// atomic: the returned path is created with `create_new` so concurrent
+/// callers can never receive the same slot.
+pub fn resolve_dest(inbox: &Path, src: &Path, conflict: Conflict) -> Result<Option<PathBuf>> {
+    let file_name = src
+        .file_name()
+        .context("source has no file name")?
+        .to_string_lossy()
+        .to_string();
+
+    match conflict {
+        Conflict::Skip => {
+            if free_name::exists(&inbox.join(&file_name)) {
+                Ok(None)
+            } else {
+                Ok(Some(free_name::reserve(inbox, &file_name, &[])?))
+            }
+        }
+        // Overwrite keeps the plain name when free; a same-named file arriving
+        // in the same batch must still get a counter name, so reserve atomically.
+        Conflict::Overwrite => Ok(Some(free_name::reserve(inbox, &file_name, &[])?)),
+        Conflict::Rename => Ok(Some(free_name::reserve(inbox, &file_name, &[])?)),
+        Conflict::AppendTimestamp => {
+            let preferred = inbox.join(&file_name);
+            if !free_name::exists(&preferred) {
+                return Ok(Some(preferred));
+            }
+            let stamp = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
+            let stamped_name = {
+                let (stem, ext) = free_name::split_name(&file_name);
+                match ext {
+                    Some(e) => format!("{stem}_{stamp}.{e}"),
+                    None => format!("{stem}_{stamp}"),
+                }
+            };
+            Ok(Some(free_name::reserve(inbox, &stamped_name, &[])?))
+        }
+    }
+}
+
+/// Move a file into a free slot inside `inbox`, returning the path it landed on.
+///
+/// Returns `Ok(None)` when [`Conflict::Skip`] applies.
+pub async fn move_into(src: &Path, inbox: &Path, conflict: Conflict) -> Result<Option<PathBuf>> {
+    ingest_file(src, inbox, false, conflict).await
+}
+
+async fn place_file(src: &Path, dest: &Path, copy_mode: bool) -> Result<()> {
+    if copy_mode {
+        tokio::fs::copy(src, dest).await?;
+    } else {
+        // rename fails across filesystems, so fall back to copy + delete.
+        match tokio::fs::rename(src, dest).await {
+            Ok(()) => {}
+            Err(_) => {
+                tokio::fs::copy(src, dest).await?;
+                tokio::fs::remove_file(src).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copies_file_into_inbox_and_keeps_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("note.txt");
+        tokio::fs::write(&src, b"payload").await.unwrap();
+        let inbox = dir.path().join("Inbox");
+
+        let dest = ingest_file(&src, &inbox, true, Conflict::Rename)
+            .await
+            .unwrap()
+            .expect("no collision, ingest must succeed");
+
+        assert_eq!(dest, inbox.join("note.txt"));
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"payload");
+        assert!(src.exists(), "copy mode must leave the source alone");
+    }
+
+    #[tokio::test]
+    async fn move_mode_removes_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("moved.txt");
+        tokio::fs::write(&src, b"x").await.unwrap();
+        let inbox = dir.path().join("Inbox");
+
+        let dest = move_into(&src, &inbox, Conflict::Rename)
+            .await
+            .unwrap()
+            .expect("ingest must succeed");
+
+        assert_eq!(dest, inbox.join("moved.txt"));
+        assert!(!src.exists());
+    }
+
+    #[tokio::test]
+    async fn rename_conflict_adds_numeric_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        tokio::fs::create_dir_all(&inbox).await.unwrap();
+        tokio::fs::write(inbox.join("a.txt"), b"existing").await.unwrap();
+
+        let src = dir.path().join("a.txt");
+        tokio::fs::write(&src, b"new").await.unwrap();
+
+        let dest = ingest_file(&src, &inbox, true, Conflict::Rename)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(dest, inbox.join("a_1.txt"));
+        assert_eq!(tokio::fs::read(inbox.join("a.txt")).await.unwrap(), b"existing");
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn append_timestamp_conflict_keeps_stem() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        tokio::fs::create_dir_all(&inbox).await.unwrap();
+        tokio::fs::write(inbox.join("b.md"), b"existing").await.unwrap();
+
+        let src = dir.path().join("b.md");
+        tokio::fs::write(&src, b"new").await.unwrap();
+
+        let dest = ingest_file(&src, &inbox, true, Conflict::AppendTimestamp)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_ne!(dest, inbox.join("b.md"));
+        assert!(dest.to_string_lossy().contains("b_"));
+        assert_eq!(dest.extension().unwrap(), "md");
+    }
+
+    #[tokio::test]
+    async fn overwrite_conflict_keeps_existing_file_and_counters_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        tokio::fs::create_dir_all(&inbox).await.unwrap();
+        tokio::fs::write(inbox.join("c.txt"), b"old").await.unwrap();
+
+        let src = dir.path().join("c.txt");
+        tokio::fs::write(&src, b"fresh").await.unwrap();
+
+        let dest = ingest_file(&src, &inbox, true, Conflict::Overwrite)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The existing file must survive; the new file gets a counter name.
+        assert_eq!(tokio::fs::read(inbox.join("c.txt")).await.unwrap(), b"old");
+        assert_eq!(dest, inbox.join("c_1.txt"));
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"fresh");
+    }
+
+    #[tokio::test]
+    async fn skip_conflict_returns_none_without_touching_either_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        tokio::fs::create_dir_all(&inbox).await.unwrap();
+        tokio::fs::write(inbox.join("d.txt"), b"old").await.unwrap();
+
+        let src = dir.path().join("d.txt");
+        tokio::fs::write(&src, b"new").await.unwrap();
+
+        let dest = ingest_file(&src, &inbox, true, Conflict::Skip).await.unwrap();
+
+        assert!(dest.is_none());
+        assert!(src.exists(), "skipped source must stay in place");
+        assert_eq!(tokio::fs::read(inbox.join("d.txt")).await.unwrap(), b"old");
+    }
+
+    #[test]
+    fn conflict_parse_maps_setting_strings() {
+        assert_eq!(Conflict::parse("rename"), Conflict::Rename);
+        assert_eq!(Conflict::parse("overwrite"), Conflict::Overwrite);
+        assert_eq!(Conflict::parse("skip"), Conflict::Skip);
+        assert_eq!(Conflict::parse("append_timestamp"), Conflict::AppendTimestamp);
+    }
+
+    #[tokio::test]
+    async fn copy_to_reports_progress_and_duplicates_last_byte_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        let payload = vec![7u8; 5 * 1024 * 1024 + 3];
+        tokio::fs::write(&src, &payload).await.unwrap();
+        let dest = dir.path().join("dest.bin");
+
+        let mut last = (0u64, 0u64);
+        copy_to(&src, &dest, |done, total| last = (done, total))
+            .await
+            .unwrap();
+
+        assert_eq!(last, (payload.len() as u64, payload.len() as u64));
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), payload);
+    }
+
+    #[test]
+    fn resolve_inbox_dir_adds_date_subfolder_only_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+
+        assert_eq!(
+            resolve_inbox_dir(dir.path(), true),
+            dir.path().join("Inbox").join(&today)
+        );
+        assert_eq!(
+            resolve_inbox_dir(dir.path(), false),
+            dir.path().join("Inbox")
+        );
+    }
 }

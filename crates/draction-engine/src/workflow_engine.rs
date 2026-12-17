@@ -1,4 +1,4 @@
-use crate::node_registry::{NodeContext, NodeRegistry};
+use crate::node_registry::{Artifact, NodeContext, NodeRegistry};
 use draction_domain::workflow::Workflow;
 use anyhow::Result;
 use futures::stream::FuturesUnordered;
@@ -22,13 +22,17 @@ impl WorkflowEngine {
     /// Within a level, nodes execute concurrently via `FuturesUnordered`.
     /// Fail-fast: if any node in a level fails, the entire run is aborted
     /// and remaining levels are skipped.
+    ///
+    /// Returns every artifact produced by the nodes that did run. On failure
+    /// the error carries no artifacts, so callers that need partial results
+    /// (for example crash reporting) get them from the run row instead.
     pub async fn execute(
         &self,
         run_id: &str,
         event_id: &str,
         workflow: &Workflow,
         work_dir: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<Artifact>> {
         let ctx = NodeContext {
             run_id: run_id.to_string(),
             event_id: event_id.to_string(),
@@ -36,7 +40,7 @@ impl WorkflowEngine {
         };
 
         if workflow.nodes.is_empty() {
-            return Ok(());
+            return Ok(vec![]);
         }
 
         // 1. Topological sort.
@@ -83,6 +87,7 @@ impl WorkflowEngine {
         }
 
         // 5. Execute level by level.
+        let mut artifacts: Vec<Artifact> = Vec::new();
         for level_nodes in &levels {
             // Pre-resolve executor references.
             let exec_results: Vec<Result<&dyn crate::node_registry::NodeExecutor>> =
@@ -123,8 +128,9 @@ impl WorkflowEngine {
             // Wait for all nodes in this level, fail-fast.
             while let Some((node_id, result)) = futures.next().await {
                 match result {
-                    Ok(_output) => {
+                    Ok(output) => {
                         info!(node_id = %node_id, "node succeeded");
+                        artifacts.extend(output.artifacts);
                     }
                     Err(err) => {
                         error!(
@@ -138,7 +144,7 @@ impl WorkflowEngine {
             }
         }
 
-        Ok(())
+        Ok(artifacts)
     }
 }
 
