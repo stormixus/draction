@@ -1,0 +1,746 @@
+//! Localization table ported from `apps/draction-desktop/src/lib/i18n/index.ts`.
+//!
+//! Every English string the React UI wraps in `t(...)` appears as a key here,
+//! with its Korean translation. Unknown keys fall through to English, exactly
+//! like `translate()` in the TypeScript source.
+//!
+//! The table lives in one `const` array so the key list and the translations
+//! can never drift apart, and the parity test below can count them.
+
+/// Two locales are supported, mirroring `SUPPORTED_LANGUAGES` in the React app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Locale {
+    /// English.
+    #[default]
+    En,
+    /// Korean.
+    Ko,
+}
+
+impl Locale {
+    /// Normalize a raw `settings.language` value into a supported locale.
+    ///
+    /// Anything unrecognized becomes English, matching `normalizeLocale`.
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ko" => Self::Ko,
+            _ => Self::En,
+        }
+    }
+}
+
+/// English source string → Korean translation.
+///
+/// Ported entry-for-entry from the `KO` object in
+/// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
+/// iced app needs that the React app does not have yet.
+const KO: [(&str, &str); 241] = [
+    ("Runs", "실행"),
+    ("Rules", "규칙"),
+    ("General", "일반"),
+    ("Inbox", "받은 파일함"),
+    ("Rules behavior", "규칙 동작"),
+    ("Connections", "연결"),
+    ("Safety", "안전"),
+    ("Advanced", "고급"),
+    ("About", "정보"),
+    ("API connected · 127.0.0.1", "API 연결됨 · 127.0.0.1"),
+    ("Disconnected", "연결 끊김"),
+    ("Initializing…", "초기화 중…"),
+    ("App-wide preferences.", "앱 전체 설정입니다."),
+    ("Startup", "시작"),
+    ("Launch at login", "로그인 시 실행"),
+    (
+        "Draction starts when you sign in to your Mac.",
+        "Mac에 로그인하면 Draction을 자동으로 시작합니다.",
+    ),
+    ("Show Draky on launch", "시작할 때 Draky 표시"),
+    (
+        "The desktop overlay appears immediately.",
+        "데스크톱 오버레이를 바로 표시합니다.",
+    ),
+    ("Run minimized", "최소화로 실행"),
+    (
+        "Hide the dashboard window; only the overlay stays visible.",
+        "대시보드 창을 숨기고 오버레이만 표시합니다.",
+    ),
+    ("Appearance", "모양"),
+    ("Theme", "테마"),
+    ("Soft-Pro light is in preview.", "Soft-Pro 라이트 테마는 미리보기 상태입니다."),
+    ("System (Dark)", "시스템 (다크)"),
+    ("Dark", "다크"),
+    ("Light", "라이트"),
+    ("Accent color", "강조 색상"),
+    (
+        "Used by buttons, switches and Draky's glow.",
+        "버튼, 스위치, Draky 광원에 사용됩니다.",
+    ),
+    ("Emerald", "에메랄드"),
+    ("Teal", "틸"),
+    ("Violet", "바이올렛"),
+    ("Pink", "핑크"),
+    ("Amber", "앰버"),
+    ("Reduce motion", "동작 줄이기"),
+    (
+        "Drops Draky's idle bobbing and most transitions.",
+        "Draky의 대기 애니메이션과 대부분의 전환 효과를 줄입니다.",
+    ),
+    ("Language & region", "언어 및 지역"),
+    ("Display language", "표시 언어"),
+    ("Date format", "날짜 형식"),
+    (
+        "Where dropped files land before workflows pick them up.",
+        "워크플로가 처리하기 전 드롭한 파일이 머무는 곳입니다.",
+    ),
+    ("Inbox folder", "받은 파일함 폴더"),
+    ("Location", "위치"),
+    (
+        "Files are organized by date inside this folder.",
+        "이 폴더 안에서 파일이 날짜별로 정리됩니다.",
+    ),
+    ("On drop", "드롭 시"),
+    (
+        "'Move' takes the original off your desktop. 'Copy' leaves it.",
+        "'이동'은 원본을 옮기고, '복사'는 원본을 남깁니다.",
+    ),
+    ("Move", "이동"),
+    ("Copy", "복사"),
+    ("Conflict resolution", "이름 충돌 처리"),
+    (
+        "When a file with the same name already exists.",
+        "같은 이름의 파일이 이미 있을 때의 처리 방식입니다.",
+    ),
+    ("Append timestamp", "시간 붙이기"),
+    ("Rename with counter", "번호 붙여 이름 변경"),
+    ("Overwrite", "덮어쓰기"),
+    ("Skip", "건너뛰기"),
+    ("Date subfolders", "날짜 하위 폴더"),
+    (
+        "Group ingested files into YYYY-MM-DD folders.",
+        "수집한 파일을 YYYY-MM-DD 폴더로 묶습니다.",
+    ),
+    ("Capacity", "용량"),
+    ("Inbox size limit", "받은 파일함 용량 제한"),
+    (
+        "Older files are flagged but not deleted.",
+        "오래된 파일은 표시만 하고 삭제하지 않습니다.",
+    ),
+    ("Auto-archive", "자동 보관"),
+    (
+        "Move processed files into ~/Draction/Archive after…",
+        "처리된 파일을 일정 기간 뒤 ~/Draction/Archive로 옮깁니다.",
+    ),
+    ("Off", "끔"),
+    ("days", "일"),
+    ("Undo", "되돌리기"),
+    ("Undo window", "되돌리기 가능 시간"),
+    (
+        "Time to 'oops' and restore a dropped file.",
+        "실수로 드롭한 파일을 복원할 수 있는 시간입니다.",
+    ),
+    ("seconds", "초"),
+    ("minutes", "분"),
+    ("Undo history depth", "되돌리기 기록 수"),
+    (
+        "Number of recent ingests Draky remembers.",
+        "Draky가 기억하는 최근 수집 기록 수입니다.",
+    ),
+    ("events", "건"),
+    (
+        "How Draction picks and runs rules on incoming files.",
+        "들어오는 파일에 어떤 규칙을 적용하고 실행할지 정합니다.",
+    ),
+    ("Matching", "매칭"),
+    ("Match policy", "매칭 정책"),
+    (
+        "v0.1 runs the first matching rule only.",
+        "v0.1에서는 처음 매칭된 규칙만 실행합니다.",
+    ),
+    ("First-match wins", "첫 매칭 우선"),
+    ("All matches", "모든 매칭"),
+    ("Concurrency", "동시 실행"),
+    (
+        "Files are processed one at a time in v0.1.",
+        "v0.1에서는 파일을 하나씩 처리합니다.",
+    ),
+    ("Serial (1 worker)", "순차 (작업자 1개)"),
+    ("Parallel (2 workers)", "병렬 (작업자 2개)"),
+    ("Parallel (4 workers)", "병렬 (작업자 4개)"),
+    ("Unmatched files", "매칭되지 않은 파일"),
+    (
+        "Files that don't match any rule.",
+        "어떤 규칙에도 매칭되지 않은 파일입니다.",
+    ),
+    ("Keep in Inbox", "받은 파일함에 유지"),
+    ("Flag only", "표시만 하기"),
+    ("Archive", "보관"),
+    ("Workflow execution", "워크플로 실행"),
+    ("On node failure", "노드 실패 시"),
+    (
+        "Stop workflow at the first failed node.",
+        "처음 실패한 노드에서 워크플로를 중단합니다.",
+    ),
+    ("Fail-fast (default)", "즉시 실패 (기본)"),
+    ("Continue workflow", "워크플로 계속"),
+    ("Auto retry", "자동 재시도"),
+    (
+        "Manually retry from the Runs panel.",
+        "실행 패널에서 수동으로 다시 시도합니다.",
+    ),
+    ("Keep partial artifacts", "부분 산출물 보존"),
+    (
+        "Files produced before the failure are preserved.",
+        "실패 전 생성된 파일을 보존합니다.",
+    ),
+    ("Notifications", "알림"),
+    ("Toast on success", "성공 시 토스트"),
+    ("Toast on failure", "실패 시 토스트"),
+    ("Sound", "소리"),
+    ("Soft chime", "부드러운 차임"),
+    ("Draky chirp", "Draky 소리"),
+    (
+        "Your desktop fairy. Tune how she looks, where she lives and how chatty she is.",
+        "데스크톱 요정 Draky의 모습, 위치, 말수를 조정합니다.",
+    ),
+    ("Idle · awake", "대기 · 깨어 있음"),
+    (
+        "A tiny teal dragon that lives at the corner of your screen. Drop files onto her — she eats them, sorts them, and burps a little log.",
+        "화면 모서리에 사는 작은 틸색 드래곤입니다. 파일을 올려두면 먹고, 정리하고, 작은 로그를 남깁니다.",
+    ),
+    ("Wave hello", "인사하기"),
+    ("Reset position", "위치 초기화"),
+    ("Presence", "표시"),
+    ("Show overlay", "오버레이 표시"),
+    (
+        "Hide Draky entirely; ingests still work via menu bar.",
+        "Draky를 숨깁니다. 메뉴바를 통한 수집은 계속 동작합니다.",
+    ),
+    ("Always on top", "항상 위에 표시"),
+    ("Snap to corner", "모서리에 붙이기"),
+    (
+        "Lock Draky to whichever corner you drag her to.",
+        "드래그한 모서리에 Draky를 고정합니다.",
+    ),
+    ("Size", "크기"),
+    (
+        "Affects the overlay window only — not the dashboard preview.",
+        "오버레이 창에만 적용되고 대시보드 미리보기에는 적용되지 않습니다.",
+    ),
+    ("Personality", "성격"),
+    ("Voice", "말투"),
+    (
+        "How chatty Draky's toasts and tooltips are.",
+        "Draky 토스트와 툴팁의 말수를 정합니다.",
+    ),
+    ("Friendly (default)", "친근함 (기본)"),
+    ("Professional", "전문적"),
+    ("Silent", "조용함"),
+    ("Burp on success", "성공 시 효과"),
+    (
+        "The cute exhale animation after eating files.",
+        "파일을 먹은 뒤 귀여운 숨 내쉬기 애니메이션입니다.",
+    ),
+    ("Idle behaviors", "대기 동작"),
+    (
+        "Yawn, stretch, look at the cursor when bored.",
+        "심심할 때 하품, 스트레칭, 커서 바라보기를 합니다.",
+    ),
+    ("File reactions", "파일 반응"),
+    ("Show file-type munch", "파일 유형별 먹기 표시"),
+    (
+        "Different chew animation per common type.",
+        "일반 파일 유형마다 다른 먹기 애니메이션을 보여줍니다.",
+    ),
+    (
+        "Local services that can talk to Draction.",
+        "Draction과 통신할 수 있는 로컬 서비스입니다.",
+    ),
+    ("Local API", "로컬 API"),
+    ("HTTP port", "HTTP 포트"),
+    ("Bind address", "바인드 주소"),
+    (
+        "Localhost only — never exposed to the network.",
+        "로컬호스트 전용이며 네트워크에 공개되지 않습니다.",
+    ),
+    ("Bearer token", "Bearer 토큰"),
+    (
+        "Required for OpenClaw and other clients.",
+        "OpenClaw 및 기타 클라이언트에 필요합니다.",
+    ),
+    ("Rotate", "교체"),
+    ("Bearer token rotated", "Bearer 토큰을 교체했습니다"),
+    ("Could not rotate token", "토큰을 교체할 수 없습니다"),
+    ("OpenClaw bridge", "OpenClaw 브리지"),
+    (
+        "The optional AI peer that suggests rules.",
+        "규칙을 제안하는 선택형 AI 피어입니다.",
+    ),
+    ("Status", "상태"),
+    ("Connected", "연결됨"),
+    ("Not connected", "연결 안 됨"),
+    ("Auto-suggest rules", "규칙 자동 제안"),
+    (
+        "Draky asks 'always do this?' after each ingest.",
+        "각 수집 뒤 Draky가 '항상 이렇게 할까요?'라고 묻습니다.",
+    ),
+    ("Send file metadata", "파일 메타데이터 전송"),
+    (
+        "Filename, size, mime — never file contents.",
+        "파일명, 크기, MIME만 전송하며 내용은 보내지 않습니다.",
+    ),
+    ("Pairing", "페어링"),
+    ("Pair OpenClaw", "OpenClaw 페어링"),
+    (
+        "Scan from OpenClaw's \"Add bridge\" screen, or enter the code manually. Pairing approval is required from this device.",
+        "OpenClaw의 \"브리지 추가\" 화면에서 스캔하거나 코드를 직접 입력하세요. 이 기기에서 페어링 승인이 필요합니다.",
+    ),
+    ("Approve incoming", "요청 승인"),
+    (
+        "Limits and confirmations that protect you from oopsies.",
+        "실수를 막기 위한 제한과 확인 설정입니다.",
+    ),
+    ("Path scopes", "경로 범위"),
+    (
+        "Workflows can only read or write inside these roots.",
+        "워크플로는 이 루트 안에서만 읽고 쓸 수 있습니다.",
+    ),
+    ("Allowed scope", "허용된 범위"),
+    ("Remove", "제거"),
+    ("Add", "추가"),
+    ("Dangerous nodes", "위험 노드"),
+    (
+        "Disabled by default. Each one needs a second confirmation.",
+        "기본적으로 꺼져 있으며 각각 추가 확인이 필요합니다.",
+    ),
+    ("run shell commands", "셸 명령 실행"),
+    ("remote shell", "원격 셸"),
+    ("permanently remove files", "파일 영구 삭제"),
+    ("Confirmations", "확인"),
+    ("Confirm rules that touch system folders", "시스템 폴더를 건드리는 규칙 확인"),
+    ("Confirm batch ingests over 100 files", "100개 초과 일괄 수집 확인"),
+    (
+        "For power users — most folks should leave these alone.",
+        "고급 사용자를 위한 설정입니다. 대부분은 그대로 두면 됩니다.",
+    ),
+    ("Storage", "저장소"),
+    ("Database", "데이터베이스"),
+    ("Events, runs and audit trail.", "이벤트, 실행 기록, 감사 로그입니다."),
+    ("Reveal", "보기"),
+    ("Database revealed", "데이터베이스 위치를 열었습니다"),
+    ("Rules file", "규칙 파일"),
+    ("Workflows file", "워크플로 파일"),
+    ("Logs", "로그"),
+    ("Log level", "로그 레벨"),
+    ("Persist logs", "로그 보관"),
+    ("Open log folder", "로그 폴더 열기"),
+    ("Open", "열기"),
+    ("Log folder opened", "로그 폴더를 열었습니다"),
+    ("Reset", "초기화"),
+    ("Reset to defaults", "기본값으로 초기화"),
+    (
+        "Restores General, Inbox and Draky panes only.",
+        "일반, 받은 파일함, Draky 패널만 복원합니다.",
+    ),
+    ("Settings reset", "설정을 초기화했습니다"),
+    ("Reset failed", "초기화 실패"),
+    ("Clear database", "데이터베이스 비우기"),
+    (
+        "Removes all events, runs and undo history.",
+        "모든 이벤트, 실행 기록, 되돌리기 기록을 제거합니다.",
+    ),
+    (
+        "Clear all events, runs and undo history?",
+        "모든 이벤트, 실행 기록, 되돌리기 기록을 비울까요?",
+    ),
+    ("Database history cleared", "데이터베이스 기록을 비웠습니다"),
+    ("Clear…", "비우기…"),
+    ("Erase Draction", "Draction 삭제"),
+    (
+        "Deletes ~/Draction entirely. Cannot be undone.",
+        "~/Draction 전체를 삭제합니다. 되돌릴 수 없습니다.",
+    ),
+    (
+        "Erase settings, rules, workflows and runtime folders? This cannot be undone.",
+        "설정, 규칙, 워크플로, 런타임 폴더를 삭제할까요? 되돌릴 수 없습니다.",
+    ),
+    ("Runtime data erased", "런타임 데이터를 삭제했습니다"),
+    ("Erase…", "삭제…"),
+    ("Command failed", "명령 실패"),
+    (
+        "A tiny, magical fairy living on your desktop. She happily munches your files and magically organizes them into folders. Made with love and a lot of caffeine.",
+        "데스크톱에 사는 작고 마법 같은 요정입니다. 파일을 맛있게 먹고 폴더에 정리해 줍니다. 애정과 카페인으로 만들었습니다.",
+    ),
+    ("Check for updates", "업데이트 확인"),
+    ("Draction is up to date", "Draction이 최신입니다"),
+    ("v0.1.4 is the current local build.", "v0.1.4가 현재 로컬 빌드입니다."),
+    ("Release notes", "릴리스 노트"),
+    ("No bundled release notes yet.", "아직 포함된 릴리스 노트가 없습니다."),
+    ("View on GitHub →", "GitHub에서 보기 →"),
+    ("System", "시스템"),
+    ("Engine", "엔진"),
+    ("Database schema", "데이터베이스 스키마"),
+    ("All", "전체"),
+    ("Completed", "완료"),
+    ("Failed", "실패"),
+    ("Running", "실행 중"),
+    ("Refresh", "새로고침"),
+    ("Failed to load runs:", "실행 기록을 불러오지 못했습니다:"),
+    ("Loading runs…", "실행 기록 로딩 중…"),
+    ("No runs found.", "실행 기록이 없습니다."),
+    ("Run Detail", "실행 상세"),
+    ("Run ID", "실행 ID"),
+    ("Event ID", "이벤트 ID"),
+    ("Rule ID", "규칙 ID"),
+    ("Workflow ID", "워크플로 ID"),
+    ("Started", "시작"),
+    ("Finished", "종료"),
+    ("Duration", "소요 시간"),
+    ("File", "파일"),
+    ("Error", "오류"),
+    ("Artifacts", "산출물"),
+    ("Failed to load rules:", "규칙을 불러오지 못했습니다:"),
+    ("Loading rules…", "규칙 로딩 중…"),
+    ("No rules configured.", "설정된 규칙이 없습니다."),
+    // Strings this app needs that the React table does not have yet.
+    ("Retry", "다시 시도"),
+    ("Retrying…", "다시 시도 중…"),
+    ("Retry failed:", "다시 시도하지 못했습니다:"),
+    ("Run retried", "다시 시도했습니다"),
+    ("Undo failed:", "되돌리지 못했습니다:"),
+    ("Files added to Inbox", "받은 파일함에 파일을 추가했습니다"),
+    ("Undo restored the file", "파일을 원래 위치로 되돌렸습니다"),
+    ("Undo removed the Inbox copy", "받은 파일함 사본을 삭제했습니다"),
+    ("Failed to toggle rule:", "규칙을 변경하지 못했습니다:"),
+    ("Drop files or folders here", "파일이나 폴더를 여기에 놓으세요"),
+    ("Release to ingest", "놓으면 수집합니다"),
+    ("Ingesting…", "수집 중…"),
+    ("Coming in next step", "다음 단계에서 추가됩니다"),
+    ("Close", "닫기"),
+    ("Unknown error", "알 수 없는 오류"),
+    ("Run failed", "실행 실패"),
+];
+
+/// Translate `key` for `locale`, falling back to the key itself.
+///
+/// This is the iced equivalent of the React `translate(text, locale)`.
+pub fn tr(locale: Locale, key: &str) -> String {
+    match locale {
+        Locale::En => key.to_string(),
+        Locale::Ko => KO
+            .iter()
+            .find(|(source, _)| *source == key)
+            .map(|(_, korean)| (*korean).to_string())
+            .unwrap_or_else(|| key.to_string()),
+    }
+}
+
+/// Every key the Korean dictionary covers.
+///
+/// Only the duplicate-key test needs it, so it stays out of the binary.
+#[cfg(test)]
+fn ko_keys() -> impl Iterator<Item = &'static str> {
+    KO.iter().map(|(key, _)| *key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The English strings `apps/draction-desktop/src/lib/i18n/index.ts`
+    /// wraps in `t(...)`. The parity test fails if any of them loses its
+    /// Korean translation, so the port cannot silently drop an entry.
+    const TS_TABLE: [&str; 225] = [
+        "Runs",
+        "Rules",
+        "General",
+        "Inbox",
+        "Rules behavior",
+        "Connections",
+        "Safety",
+        "Advanced",
+        "About",
+        "API connected · 127.0.0.1",
+        "Disconnected",
+        "Initializing…",
+        "App-wide preferences.",
+        "Startup",
+        "Launch at login",
+        "Draction starts when you sign in to your Mac.",
+        "Show Draky on launch",
+        "The desktop overlay appears immediately.",
+        "Run minimized",
+        "Hide the dashboard window; only the overlay stays visible.",
+        "Appearance",
+        "Theme",
+        "Soft-Pro light is in preview.",
+        "System (Dark)",
+        "Dark",
+        "Light",
+        "Accent color",
+        "Used by buttons, switches and Draky's glow.",
+        "Emerald",
+        "Teal",
+        "Violet",
+        "Pink",
+        "Amber",
+        "Reduce motion",
+        "Drops Draky's idle bobbing and most transitions.",
+        "Language & region",
+        "Display language",
+        "Date format",
+        "Where dropped files land before workflows pick them up.",
+        "Inbox folder",
+        "Location",
+        "Files are organized by date inside this folder.",
+        "On drop",
+        "'Move' takes the original off your desktop. 'Copy' leaves it.",
+        "Move",
+        "Copy",
+        "Conflict resolution",
+        "When a file with the same name already exists.",
+        "Append timestamp",
+        "Rename with counter",
+        "Overwrite",
+        "Skip",
+        "Date subfolders",
+        "Group ingested files into YYYY-MM-DD folders.",
+        "Capacity",
+        "Inbox size limit",
+        "Older files are flagged but not deleted.",
+        "Auto-archive",
+        "Move processed files into ~/Draction/Archive after…",
+        "Off",
+        "days",
+        "Undo",
+        "Undo window",
+        "Time to 'oops' and restore a dropped file.",
+        "seconds",
+        "minutes",
+        "Undo history depth",
+        "Number of recent ingests Draky remembers.",
+        "events",
+        "How Draction picks and runs rules on incoming files.",
+        "Matching",
+        "Match policy",
+        "v0.1 runs the first matching rule only.",
+        "First-match wins",
+        "All matches",
+        "Concurrency",
+        "Files are processed one at a time in v0.1.",
+        "Serial (1 worker)",
+        "Parallel (2 workers)",
+        "Parallel (4 workers)",
+        "Unmatched files",
+        "Files that don't match any rule.",
+        "Keep in Inbox",
+        "Flag only",
+        "Archive",
+        "Workflow execution",
+        "On node failure",
+        "Stop workflow at the first failed node.",
+        "Fail-fast (default)",
+        "Continue workflow",
+        "Auto retry",
+        "Manually retry from the Runs panel.",
+        "Keep partial artifacts",
+        "Files produced before the failure are preserved.",
+        "Notifications",
+        "Toast on success",
+        "Toast on failure",
+        "Sound",
+        "Soft chime",
+        "Draky chirp",
+        "Your desktop fairy. Tune how she looks, where she lives and how chatty she is.",
+        "Idle · awake",
+        "A tiny teal dragon that lives at the corner of your screen. Drop files onto her — she eats them, sorts them, and burps a little log.",
+        "Wave hello",
+        "Reset position",
+        "Presence",
+        "Show overlay",
+        "Hide Draky entirely; ingests still work via menu bar.",
+        "Always on top",
+        "Snap to corner",
+        "Lock Draky to whichever corner you drag her to.",
+        "Size",
+        "Affects the overlay window only — not the dashboard preview.",
+        "Personality",
+        "Voice",
+        "How chatty Draky's toasts and tooltips are.",
+        "Friendly (default)",
+        "Professional",
+        "Silent",
+        "Burp on success",
+        "The cute exhale animation after eating files.",
+        "Idle behaviors",
+        "Yawn, stretch, look at the cursor when bored.",
+        "File reactions",
+        "Show file-type munch",
+        "Different chew animation per common type.",
+        "Local services that can talk to Draction.",
+        "Local API",
+        "HTTP port",
+        "Bind address",
+        "Localhost only — never exposed to the network.",
+        "Bearer token",
+        "Required for OpenClaw and other clients.",
+        "Rotate",
+        "Bearer token rotated",
+        "Could not rotate token",
+        "OpenClaw bridge",
+        "The optional AI peer that suggests rules.",
+        "Status",
+        "Connected",
+        "Not connected",
+        "Auto-suggest rules",
+        "Draky asks 'always do this?' after each ingest.",
+        "Send file metadata",
+        "Filename, size, mime — never file contents.",
+        "Pairing",
+        "Pair OpenClaw",
+        "Scan from OpenClaw's \"Add bridge\" screen, or enter the code manually. Pairing approval is required from this device.",
+        "Approve incoming",
+        "Limits and confirmations that protect you from oopsies.",
+        "Path scopes",
+        "Workflows can only read or write inside these roots.",
+        "Allowed scope",
+        "Remove",
+        "Add",
+        "Dangerous nodes",
+        "Disabled by default. Each one needs a second confirmation.",
+        "run shell commands",
+        "remote shell",
+        "permanently remove files",
+        "Confirmations",
+        "Confirm rules that touch system folders",
+        "Confirm batch ingests over 100 files",
+        "For power users — most folks should leave these alone.",
+        "Storage",
+        "Database",
+        "Events, runs and audit trail.",
+        "Reveal",
+        "Database revealed",
+        "Rules file",
+        "Workflows file",
+        "Logs",
+        "Log level",
+        "Persist logs",
+        "Open log folder",
+        "Open",
+        "Log folder opened",
+        "Reset",
+        "Reset to defaults",
+        "Restores General, Inbox and Draky panes only.",
+        "Settings reset",
+        "Reset failed",
+        "Clear database",
+        "Removes all events, runs and undo history.",
+        "Clear all events, runs and undo history?",
+        "Database history cleared",
+        "Clear…",
+        "Erase Draction",
+        "Deletes ~/Draction entirely. Cannot be undone.",
+        "Erase settings, rules, workflows and runtime folders? This cannot be undone.",
+        "Runtime data erased",
+        "Erase…",
+        "Command failed",
+        "A tiny, magical fairy living on your desktop. She happily munches your files and magically organizes them into folders. Made with love and a lot of caffeine.",
+        "Check for updates",
+        "Draction is up to date",
+        "v0.1.4 is the current local build.",
+        "Release notes",
+        "No bundled release notes yet.",
+        "View on GitHub →",
+        "System",
+        "Engine",
+        "Database schema",
+        "All",
+        "Completed",
+        "Failed",
+        "Running",
+        "Refresh",
+        "Failed to load runs:",
+        "Loading runs…",
+        "No runs found.",
+        "Run Detail",
+        "Run ID",
+        "Event ID",
+        "Rule ID",
+        "Workflow ID",
+        "Started",
+        "Finished",
+        "Duration",
+        "File",
+        "Error",
+        "Artifacts",
+        "Failed to load rules:",
+        "Loading rules…",
+        "No rules configured.",
+    ];
+
+    #[test]
+    fn table_size_matches_the_typescript_source() {
+        // 225 entries in index.ts, plus the 16 iced-only additions.
+        assert_eq!(TS_TABLE.len(), 225);
+        assert_eq!(KO.len(), TS_TABLE.len() + 16);
+    }
+
+    #[test]
+    fn every_react_key_is_translated() {
+        for key in TS_TABLE {
+            assert_ne!(
+                tr(Locale::Ko, key),
+                key,
+                "{key} is missing from the Korean dictionary"
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_has_no_duplicate_keys() {
+        let mut keys: Vec<&str> = ko_keys().collect();
+        let before = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), before, "the Korean table has duplicate keys");
+    }
+
+    #[test]
+    fn iced_only_strings_are_translated_too() {
+        for key in [
+            "Retry",
+            "Retrying…",
+            "Run retried",
+            "Undo restored the file",
+            "Close",
+            "Unknown error",
+            "Coming in next step",
+        ] {
+            assert_ne!(
+                tr(Locale::Ko, key),
+                key,
+                "{key} must be translated, not passed through"
+            );
+        }
+    }
+
+    #[test]
+    fn english_locale_returns_the_key_verbatim() {
+        assert_eq!(tr(Locale::En, "Runs"), "Runs");
+        assert_eq!(tr(Locale::En, "아무것도 없음"), "아무것도 없음");
+    }
+
+    #[test]
+    fn unknown_keys_fall_back_to_english() {
+        assert_eq!(tr(Locale::Ko, "Run retried again"), "Run retried again");
+        assert_eq!(tr(Locale::Ko, ""), "");
+    }
+
+    #[test]
+    fn locale_normalization_is_case_and_space_insensitive() {
+        assert_eq!(Locale::from_setting("KO"), Locale::Ko);
+        assert_eq!(Locale::from_setting(" ko "), Locale::Ko);
+        assert_eq!(Locale::from_setting("en"), Locale::En);
+        assert_eq!(Locale::from_setting("fr"), Locale::En);
+        assert_eq!(Locale::default(), Locale::En);
+    }
+}

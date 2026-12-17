@@ -1,0 +1,146 @@
+//! Subscriptions: window events, the drop-batch timer, the 1s tick and the
+//! runtime event bus.
+//!
+//! Runs and rules update from the event bus, so the only timers are the short
+//! drop-batch window and the 1s tick that refreshes relative times and expires
+//! toasts.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use draction_app_core::DractionRuntime;
+use draction_events::EventBus;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::app::{App, Message, DROP_BATCH_WINDOW, TICK_INTERVAL};
+
+pub fn subscription(state: &App) -> iced::Subscription<Message> {
+    use iced::Subscription;
+
+    // Window events: drag-and-drop plus the daemon's own lifecycle. iced
+    // requires a non-capturing closure in `map`, so the main window id travels
+    // alongside the event through `Subscription::with` and the filter below.
+    let windows = iced::window::events()
+        .with(state.window_id)
+        .filter_map(|(main_window, (id, event))| {
+            // Only the main window's drag-and-drop reaches the ingest path; an
+            // overlay window added later carries a different id.
+            if main_window.is_some_and(|main| main != id) {
+                return None;
+            }
+
+            Some(match event {
+                iced::window::Event::FileHovered(_) => Message::FilesHovered,
+                iced::window::Event::FilesHoveredLeft => Message::FilesHoveredLeft,
+                iced::window::Event::FileDropped(path) => Message::FileDropped(path),
+                _ => Message::Tick,
+            })
+        });
+
+    let mut subs = vec![windows];
+
+    // A drop batch closes on its own 80ms stream: a 1s tick would overshoot the
+    // window badly, and the batch must not wait for the next second.
+    if state.drop_batch.closes_at.is_some() {
+        subs.push(drop_batch_subscription());
+    }
+
+    // The 1s tick only refreshes relative times and expires toasts.
+    // Nothing else polls: runs and rules update from the event bus.
+    if !state.toasts.is_empty() {
+        subs.push(tick_subscription());
+    }
+
+    // The event bus drives live updates.
+    if let Some(runtime) = &state.runtime {
+        subs.push(event_bus_subscription(runtime));
+    }
+
+    // Keyboard shortcuts.
+    subs.push(crate::keyboard::subscription().map(Message::KeyPressed));
+
+    Subscription::batch(subs)
+}
+
+/// A stream that yields [`Message::Tick`] once per second.
+///
+/// Built from a loop of `tokio::time::sleep` rather than `IntervalStream`
+/// because `IntervalStream` lives in `tokio-stream`, which is not a dependency
+/// here, and `Interval` itself is not `Send`.
+fn tick_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(TICK_INTERVAL).await;
+            Some((Message::Tick, ()))
+        })
+    })
+}
+
+/// A stream that closes an open drop batch on schedule.
+///
+/// The batch window is [`DROP_BATCH_WINDOW`], far shorter than the 1s tick, so
+/// it gets its own stream. Polling faster than the window keeps the ingest from
+/// waiting behind an unrelated second boundary.
+fn drop_batch_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(DROP_BATCH_WINDOW).await;
+            Some((Message::DropBatchElapsed, ()))
+        })
+    })
+}
+
+/// Subscribe to the runtime event bus, mapping envelopes to refresh triggers.
+///
+/// Both `Subscription::run` and `run_with` take a `fn` pointer, so neither can
+/// capture the runtime. The bridge therefore registers the bus in a process-wide
+/// table keyed by the API port, and the subscription's `fn` looks the bus up.
+/// The port is unique per bootstrap, which keeps each window's stream distinct.
+fn event_bus_subscription(runtime: &DractionRuntime) -> iced::Subscription<Message> {
+    register_event_bus(runtime);
+
+    iced::Subscription::run_with(runtime.api_port, |port| {
+        // A missing registration yields a stream that produces nothing rather
+        // than panicking inside the subscription runtime. `unfold` owns the
+        // receiver, so returning `None` ends the stream cleanly.
+        let receiver = lookup_event_bus(*port).map(|bus| bus.subscribe());
+
+        futures::stream::unfold(receiver, |state| async move {
+            // The unfold state is `Option<Receiver>`: `None` ends the stream,
+            // which is both the "no registration" case and the closed channel.
+            let mut receiver = state?;
+
+            match receiver.recv().await {
+                Ok(envelope) => {
+                    let event_type = envelope
+                        .payload
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    Some((Message::BusEvent(event_type), Some(receiver)))
+                }
+                // Missed events mean the list may be stale; reload rather than
+                // render a list the bus has moved past.
+                Err(RecvError::Lagged(_)) => Some((Message::BusLagged, Some(receiver))),
+                Err(RecvError::Closed) => None,
+            }
+        })
+    })
+}
+
+/// Process-wide registry of event buses, keyed by API port.
+static EVENT_BUSES: LazyLock<Mutex<HashMap<u16, Arc<EventBus>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Record the bus for `runtime`'s port.
+fn register_event_bus(runtime: &DractionRuntime) {
+    if let Ok(mut table) = EVENT_BUSES.lock() {
+        table.insert(runtime.api_port, runtime.event_bus.clone());
+    }
+}
+
+/// Look up the bus registered for `port`.
+fn lookup_event_bus(port: u16) -> Option<Arc<EventBus>> {
+    EVENT_BUSES.lock().ok()?.get(&port).cloned()
+}

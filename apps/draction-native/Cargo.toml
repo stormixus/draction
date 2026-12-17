@@ -8,8 +8,19 @@ name = "draction-native"
 path = "src/main.rs"
 
 [dependencies]
+# The runtime façade is the only sanctioned way into the core.
 draction-app-core = { path = "../../crates/draction-app-core" }
+# `Envelope` is the event bus payload type; `Settings` drives theme/accent/locale.
+draction-events = { path = "../../crates/draction-events" }
+draction-domain = { path = "../../crates/draction-domain" }
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-iced = { version = "0.14", features = ["tokio"] }
+chrono.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+# The event bus hands out a `tokio::sync::broadcast::Receiver`.
+tokio.workspace = true
+# `canvas` draws the round status dots and API indicator; `tokio` runs the
+# runtime bootstrap and ingest tasks on the iced executor.
+iced = { version = "0.14", features = ["tokio", "canvas"] }
