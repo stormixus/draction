@@ -123,6 +123,59 @@ pub fn status_pill<'a>(tokens: &'a Tokens, status: RunStatus) -> El<'a> {
     .into()
 }
 
+/// A tinted chip: the React `Chip` with a `tone`, drawn with the same 10%
+/// background and 30% border the status pills use.
+pub fn tinted_chip<'a>(tokens: &'a Tokens, label: String, color: iced::Color) -> El<'a> {
+    container(
+        text(label)
+            .size(type_scale::SM)
+            .color(color),
+    )
+    .padding(Padding {
+        top: 2.0,
+        right: radii::SM,
+        bottom: 2.0,
+        left: radii::SM,
+    })
+    .style(move |_| iced::widget::container::Style {
+        background: Some(Background::Color(tokens.palette.tint(color, 0.1))),
+        border: Border {
+            color: tokens.palette.tint(color, 0.3),
+            width: 1.0,
+            radius: radii::FULL.into(),
+        },
+        ..iced::widget::container::Style::default()
+    })
+    .into()
+}
+
+/// A muted chip for settings that have no effect yet: the flat
+/// `bg-surface-2 text-text-subtle border-border` treatment the queued status
+/// pill uses, with the same geometry as [`tinted_chip`].
+pub fn muted_chip<'a>(tokens: &'a Tokens, label: String) -> El<'a> {
+    container(
+        text(label)
+            .size(type_scale::SM)
+            .color(tokens.palette.text_subtle),
+    )
+    .padding(Padding {
+        top: 2.0,
+        right: radii::SM,
+        bottom: 2.0,
+        left: radii::SM,
+    })
+    .style(move |_| iced::widget::container::Style {
+        background: Some(Background::Color(tokens.palette.surface_2)),
+        border: Border {
+            color: tokens.palette.border,
+            width: 1.0,
+            radius: radii::FULL.into(),
+        },
+        ..iced::widget::container::Style::default()
+    })
+    .into()
+}
+
 /// The Connections sidebar badge: `rounded-full border bg-surface-2 px-[6px] py-[2px] text-[10px]`.
 pub fn badge<'a>(tokens: &'a Tokens, label: String) -> El<'a> {
     container(

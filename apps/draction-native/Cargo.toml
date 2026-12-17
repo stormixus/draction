@@ -24,3 +24,9 @@ tokio.workspace = true
 # `canvas` draws the round status dots and API indicator; `tokio` runs the
 # runtime bootstrap and ingest tasks on the iced executor.
 iced = { version = "0.14", features = ["tokio", "canvas"] }
+# Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
+png = "0.17"
+
+[dev-dependencies]
+# Settings-save tests bootstrap a runtime against a throwaway directory.
+tempfile = "3"

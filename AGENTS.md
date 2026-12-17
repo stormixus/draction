@@ -28,6 +28,22 @@ Draction is a desktop file-ingest companion: a floating overlay that accepts dro
 | `.claude/`, `.omc/` | Claude Code / oh-my-claudecode runtime state — do not edit by hand |
 | `target/`, `node_modules/`, `dist/` | Build outputs — never commit, never edit |
 
+## Current Work: iced port, step 3 (settings panes) — complete
+
+Goal: port the 8 React settings panes to `apps/draction-native` (iced 0.14), bound to `draction_domain::Settings`.
+- **Done:** step 1 (parity checklist, `b263242`), step 2 (core APIs `cce8de2`; main window with runs, rules, undo, live updates `7f23123`), step 3 (all sub-steps 3-1 to 3-10, uncommitted in the working tree).
+- **Step 3:** complete as of 2026-12-17. `docs/design/iced-step3-progress.md` is the source of truth for the requirements, what is done and what is next. Read it first; its log records the facts and the deviations so nobody re-derives them.
+
+## Loop Prevention Rules (all agents, all tasks)
+
+1. **Never run the same command or search more than twice if the result is the same.** Changing only the path, the `head` count or the flags of a search that found nothing counts as the same search.
+2. **An empty result is an answer.** "No match" means it does not exist there. Write that down and go on. If it blocks the work, use a different method once (read the file, or write the code and let `cargo build` tell you). If that fails too, stop and report what you tried.
+3. **Read little, then write.** At most 15 read/search calls before the first file edit of a sub-step, and never more than 10 in a row without an edit, a build or a test after that. The compiler is the fastest way to check a signature.
+4. **Work in small units.** One sub-step at a time, each ending in a green `cargo build` and tests.
+5. **Record progress in a file after each sub-step** (for step 3: `docs/design/iced-step3-progress.md`): what changed, the test result, the next action, and facts learned, so that nobody has to search for them again.
+6. **Keep the context small.** Do at most two sub-steps per conversation. If the conversation was compacted or you notice you are re-reading the same files, update the progress file and end with a short summary; the next conversation starts from that file.
+7. **When stuck, stop and say so.** The same build error after 3 different fixes means: record it in the progress file and report. Do not delete tests or features to get a green result.
+
 ## For AI Agents
 
 ### Working In This Directory

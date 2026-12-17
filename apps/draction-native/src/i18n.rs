@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 241] = [
+const KO: [(&str, &str); 246] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -411,6 +411,7 @@ const KO: [(&str, &str); 241] = [
     ("Undo restored the file", "파일을 원래 위치로 되돌렸습니다"),
     ("Undo removed the Inbox copy", "받은 파일함 사본을 삭제했습니다"),
     ("Failed to toggle rule:", "규칙을 변경하지 못했습니다:"),
+    ("Failed to save settings:", "설정을 저장하지 못했습니다:"),
     ("Drop files or folders here", "파일이나 폴더를 여기에 놓으세요"),
     ("Release to ingest", "놓으면 수집합니다"),
     ("Ingesting…", "수집 중…"),
@@ -418,6 +419,13 @@ const KO: [(&str, &str); 241] = [
     ("Close", "닫기"),
     ("Unknown error", "알 수 없는 오류"),
     ("Run failed", "실행 실패"),
+    ("Cancel", "취소"),
+    ("Pairing is not available yet", "페어링은 아직 사용할 수 없습니다."),
+    (
+        "This build has no update channel.",
+        "이 빌드에는 업데이트 채널이 없습니다.",
+    ),
+    ("Not active yet", "아직 적용 안 됨"),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -679,9 +687,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 16 iced-only additions.
+        // 225 entries in index.ts, plus the 21 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 16);
+        assert_eq!(KO.len(), TS_TABLE.len() + 21);
     }
 
     #[test]
@@ -714,6 +722,11 @@ mod tests {
             "Close",
             "Unknown error",
             "Coming in next step",
+            "Failed to save settings:",
+            "Cancel",
+            "Pairing is not available yet",
+            "This build has no update channel.",
+            "Not active yet",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),
@@ -742,5 +755,132 @@ mod tests {
         assert_eq!(Locale::from_setting("en"), Locale::En);
         assert_eq!(Locale::from_setting("fr"), Locale::En);
         assert_eq!(Locale::default(), Locale::En);
+    }
+
+    /// Every string literal passed to `tr(locale, ...)` in the UI code has a
+    /// Korean entry, so a new label cannot ship untranslated.
+    ///
+    /// The scan covers every `.rs` file under `src/` except this one: the
+    /// `tr` calls in this file are test fixtures, including deliberate
+    /// fall-throughs. Option labels such as "5 GB" reach `tr` through
+    /// variables from the option arrays, not as literals at the call site;
+    /// they fall through to English exactly like the React `trOptions`.
+    #[test]
+    fn every_tr_literal_has_a_korean_entry() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = 0;
+        let mut missing: Vec<String> = Vec::new();
+        collect_tr_literals(&src, &mut |literal| {
+            found += 1;
+            if !KO.iter().any(|(key, _)| *key == literal) {
+                missing.push(literal.to_string());
+            }
+        });
+        // The scan must actually find the UI strings, not pass vacuously.
+        assert!(found >= 100, "the scan found only {found} tr() literals");
+        assert!(
+            missing.is_empty(),
+            "these tr() literals have no Korean entry: {missing:?}"
+        );
+    }
+
+    /// Walk `dir` and call `visit` with every string literal that appears as
+    /// the second argument of a `tr(...)` call.
+    fn collect_tr_literals(dir: &std::path::Path, visit: &mut dyn FnMut(&str)) {
+        for entry in std::fs::read_dir(dir).expect("the src directory exists") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                collect_tr_literals(&path, visit);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            if path.file_name().and_then(|name| name.to_str()) == Some("i18n.rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for literal in tr_literals(&source) {
+                visit(&literal);
+            }
+        }
+    }
+
+    /// Every string literal after a `tr(` call's comma, with escapes resolved.
+    ///
+    /// The first argument (the locale) may be any expression; only the second
+    /// argument's literal matters. Multi-line calls are handled because the
+    /// scan skips whitespace.
+    fn tr_literals(source: &str) -> Vec<String> {
+        let bytes = source.as_bytes();
+        let mut out = Vec::new();
+        let mut cursor = 0;
+
+        while let Some(rel) = source[cursor..].find("tr(") {
+            let start = cursor + rel;
+            cursor = start + "tr(".len();
+
+            // `tr(` must be the whole function name, not the tail of a longer
+            // identifier such as `counter(`.
+            if source[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+
+            // Skip whitespace, then the first argument up to its comma.
+            cursor = skip_whitespace(source, cursor);
+            while cursor < bytes.len() && bytes[cursor] != b',' {
+                cursor += 1;
+            }
+            if cursor >= bytes.len() {
+                break;
+            }
+            cursor = skip_whitespace(source, cursor + 1);
+
+            // The second argument must be a string literal.
+            if cursor >= bytes.len() || bytes[cursor] != b'"' {
+                continue;
+            }
+            cursor += 1;
+
+            let mut literal = String::new();
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'\\' => {
+                        cursor += 1;
+                        if cursor < bytes.len() {
+                            let escaped = source[cursor..].chars().next().expect("a char");
+                            literal.push(escaped);
+                            cursor += escaped.len_utf8();
+                        }
+                    }
+                    b'"' => break,
+                    _ => {
+                        let ch = source[cursor..].chars().next().expect("a char");
+                        literal.push(ch);
+                        cursor += ch.len_utf8();
+                    }
+                }
+            }
+            out.push(literal);
+        }
+
+        out
+    }
+
+    /// The index of the first non-whitespace byte at or after `from`.
+    ///
+    /// Source whitespace between tokens is always ASCII.
+    fn skip_whitespace(source: &str, from: usize) -> usize {
+        let mut cursor = from;
+        while cursor < source.len() && source.as_bytes()[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        cursor
     }
 }

@@ -116,6 +116,21 @@ impl Scheme {
         }
     }
 
+    /// Resolve the raw `settings.theme` value with the OS theme mode known.
+    ///
+    /// `"system"` follows the OS: light only when the OS reports light. An
+    /// unknown mode (`None`) stays on dark, which is what the React app paints
+    /// before it reads `prefers-color-scheme`.
+    pub fn resolve(raw: &str, system: Option<iced::theme::Mode>) -> Self {
+        if raw == "system" {
+            return match system {
+                Some(iced::theme::Mode::Light) => Self::Light,
+                _ => Self::Dark,
+            };
+        }
+        Self::from_setting(raw)
+    }
+
     /// The palette this scheme uses.
     pub fn palette(self) -> Palette {
         match self {
@@ -151,8 +166,21 @@ impl Tokens {
     ///
     /// The accent comes from `settings.accent_color`; an unparsable value falls
     /// back to the scheme default rather than failing the whole view.
+    ///
+    /// Without an OS theme mode, `"system"` stays on dark. Use
+    /// [`Tokens::with_system`] once the OS mode is known.
     pub fn new(theme: &str, accent_color: &str) -> Self {
-        let scheme = Scheme::from_setting(theme);
+        Self::with_system(theme, accent_color, None)
+    }
+
+    /// Build tokens for a settings snapshot, resolving `"system"` against the
+    /// OS theme mode.
+    pub fn with_system(
+        theme: &str,
+        accent_color: &str,
+        system: Option<iced::theme::Mode>,
+    ) -> Self {
+        let scheme = Scheme::resolve(theme, system);
         let palette = scheme.palette();
         let accent = parse_hex(accent_color).unwrap_or_else(|| match scheme {
             Scheme::Dark => hex(0x34d399),
@@ -356,6 +384,18 @@ mod tests {
         assert_eq!(Scheme::from_setting("light"), Scheme::Light);
         assert_eq!(Scheme::from_setting("system"), Scheme::Dark);
         assert_eq!(Scheme::from_setting("nonsense"), Scheme::Dark);
+    }
+
+    #[test]
+    fn the_system_scheme_follows_the_os_mode() {
+        use iced::theme::Mode;
+        assert_eq!(Scheme::resolve("system", Some(Mode::Light)), Scheme::Light);
+        assert_eq!(Scheme::resolve("system", Some(Mode::Dark)), Scheme::Dark);
+        assert_eq!(Scheme::resolve("system", Some(Mode::None)), Scheme::Dark);
+        assert_eq!(Scheme::resolve("system", None), Scheme::Dark);
+        // An explicit theme ignores the OS.
+        assert_eq!(Scheme::resolve("light", Some(Mode::Dark)), Scheme::Light);
+        assert_eq!(Scheme::resolve("dark", Some(Mode::Light)), Scheme::Dark);
     }
 
     #[test]

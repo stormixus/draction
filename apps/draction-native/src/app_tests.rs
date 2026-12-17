@@ -6,11 +6,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use draction_app_core::{RunDetail, RuleSummary};
+use draction_app_core::{DractionRuntime, RunDetail, RuleSummary};
 use draction_domain::settings::Settings;
+use tempfile::TempDir;
 
 use super::app::{
-    App, DropBatch, Message, RuleToggle, RunsFilter, ToastTone, UndoOutcome, DROP_BATCH_WINDOW,
+    App, ConfirmAction, DropBatch, Message, RuleToggle, RunsFilter, SettingsField, ToastTone,
+    UndoOutcome, DROP_BATCH_WINDOW,
 };
 use super::app_update::{ingest_batch_now, update};
 use crate::widgets::nav_item::Pane;
@@ -524,5 +526,789 @@ mod tests {
         let id = iced::window::Id::unique();
         let state = App::with_window(id);
         assert_eq!(state.window_id, Some(id));
+    }
+
+    #[test]
+    fn setting_change_applies_optimistically_and_reverts_on_failure() {
+        let initial = Settings::default();
+        let mut state = App {
+            settings: Some(initial.clone()),
+            settings_persisted: Some(initial),
+            ..Default::default()
+        };
+
+        // The optimistic change moves the UI before the write lands.
+        let task = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::Theme("light".into())),
+        );
+        assert_eq!(task.units(), 0, "no runtime yet, so no save task");
+        assert!(state.settings_dirty);
+        assert_eq!(state.settings.as_ref().unwrap().theme, "light");
+        assert_eq!(
+            state.tokens().scheme,
+            crate::theme::Scheme::Light,
+            "the theme change must refresh the tokens immediately"
+        );
+
+        // A failed save reverts to the last persisted state and says why.
+        let _ = update(&mut state, Message::SettingsSaved(Err("disk full".to_string())));
+        assert_eq!(state.settings.as_ref().unwrap().theme, "dark");
+        assert!(!state.settings_dirty);
+        assert!(!state.settings_saving);
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Error);
+        assert!(state.toasts[0].title.contains("disk full"));
+    }
+
+    #[tokio::test]
+    async fn saves_are_serialized_and_the_latest_state_wins() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9610)
+            .await
+            .unwrap();
+
+        let initial = Settings::default();
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(initial.clone()),
+            settings_persisted: Some(initial),
+            ..Default::default()
+        };
+
+        // The first change starts a save.
+        let task = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::Theme("light".into())),
+        );
+        assert_eq!(task.units(), 1, "the first change must start a save");
+        assert!(state.settings_saving);
+
+        // A second change is queued behind it, not started.
+        let task = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::AccentColor("#f472b6".into())),
+        );
+        assert_eq!(
+            task.units(),
+            0,
+            "a save must not start while one is in flight"
+        );
+        assert!(state.settings_dirty);
+
+        // The first save lands; the queued save starts with the latest state.
+        let first_snapshot = Settings {
+            theme: "light".into(),
+            ..Settings::default()
+        };
+        let task = update(
+            &mut state,
+            Message::SettingsSaved(Ok(Box::new(first_snapshot))),
+        );
+        assert_eq!(
+            task.units(),
+            1,
+            "the queued save must start as soon as the previous one lands"
+        );
+        assert!(!state.settings_dirty);
+        assert!(state.settings_saving);
+
+        // Land the second save the way its task would: persist the latest
+        // snapshot, then report it.
+        let latest = state.settings.clone().unwrap();
+        runtime.save_settings(&latest).await.unwrap();
+        let task = update(
+            &mut state,
+            Message::SettingsSaved(Ok(Box::new(latest.clone()))),
+        );
+        assert_eq!(task.units(), 0, "nothing is dirty, so no further save");
+
+        // The disk holds the latest values, not the older snapshot.
+        let on_disk = runtime.load_settings().await.unwrap();
+        assert_eq!(on_disk.theme, "light");
+        assert_eq!(on_disk.accent_color, "#f472b6");
+    }
+
+    #[tokio::test]
+    async fn option_values_round_trip_through_a_save() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9611)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        // Every General-pane option value lands on its field.
+        for field in [
+            SettingsField::Theme("light".into()),
+            SettingsField::Language("ko".into()),
+            SettingsField::DateFormat("MM/DD/YYYY".into()),
+        ] {
+            let _ = update(&mut state, Message::SettingChanged(field));
+        }
+        assert_eq!(state.locale(), crate::i18n::Locale::Ko);
+
+        // Land the in-flight save the way its task would.
+        let latest = state.settings.clone().unwrap();
+        runtime.save_settings(&latest).await.unwrap();
+        let _ = update(&mut state, Message::SettingsSaved(Ok(Box::new(latest))));
+
+        let reloaded = runtime.load_settings().await.unwrap();
+        assert_eq!(reloaded.theme, "light");
+        assert_eq!(reloaded.language, "ko");
+        assert_eq!(reloaded.date_format, "MM/DD/YYYY");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_value_reverts_instead_of_reaching_the_disk() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9612)
+            .await
+            .unwrap();
+
+        let initial = Settings::default();
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(initial.clone()),
+            settings_persisted: Some(initial.clone()),
+            ..Default::default()
+        };
+
+        // `undo_window_seconds` must be positive; the API rejects 0.
+        let task = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::UndoWindowSeconds(0)),
+        );
+        assert_eq!(task.units(), 0, "an invalid value must not start a save");
+        assert!(!state.settings_saving);
+
+        // The UI goes back to what is persisted and says why.
+        assert_eq!(
+            state.settings.as_ref().unwrap().undo_window_seconds,
+            initial.undo_window_seconds
+        );
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Error);
+        assert!(state.toasts[0].title.contains("undo_window_seconds"));
+
+        // The disk still holds the persisted value.
+        let on_disk = runtime.load_settings().await.unwrap();
+        assert_eq!(on_disk.undo_window_seconds, initial.undo_window_seconds);
+    }
+
+    #[tokio::test]
+    async fn a_text_keystroke_defers_the_save_until_the_window_closes() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9613)
+            .await
+            .unwrap();
+
+        let initial = Settings::default();
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(initial.clone()),
+            settings_persisted: Some(initial),
+            ..Default::default()
+        };
+
+        // A keystroke applies at once but does not save.
+        let task = update(
+            &mut state,
+            Message::TextChanged(SettingsField::InboxLocation("/tmp/inbox".into())),
+        );
+        assert_eq!(task.units(), 0, "a keystroke must not start a save");
+        assert!(state.settings_dirty);
+        assert!(state.text_edit.is_some(), "the debounce window must be open");
+        assert_eq!(
+            state.settings.as_ref().unwrap().inbox_location,
+            "/tmp/inbox"
+        );
+
+        // A tick inside the window does not commit.
+        let _ = update(&mut state, Message::TextDebounceElapsed);
+        assert!(state.settings_dirty, "the window has not closed yet");
+        assert!(state.text_edit.is_some());
+
+        // Past the window the commit starts the save.
+        state.text_edit.as_mut().unwrap().closes_at = Instant::now();
+        let task = update(&mut state, Message::TextDebounceElapsed);
+        assert_eq!(task.units(), 1, "the commit must start the save");
+        assert!(state.text_edit.is_none());
+        assert!(!state.settings_dirty);
+        assert!(state.settings_saving);
+    }
+
+    #[test]
+    fn enter_commits_a_text_edit_without_waiting() {
+        let initial = Settings::default();
+        let mut state = App {
+            settings: Some(initial.clone()),
+            settings_persisted: Some(initial),
+            ..Default::default()
+        };
+
+        let _ = update(
+            &mut state,
+            Message::TextChanged(SettingsField::InboxLocation("/tmp/a".into())),
+        );
+        let _ = update(&mut state, Message::TextCommit);
+        assert!(
+            state.text_edit.is_none(),
+            "Enter must close the debounce window at once"
+        );
+
+        // With nothing pending, a commit is a no-op.
+        let task = update(&mut state, Message::TextCommit);
+        assert_eq!(task.units(), 0);
+    }
+
+    #[tokio::test]
+    async fn inbox_and_rules_option_values_round_trip_through_a_save() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9614)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        // Every Inbox and Rules behavior field lands on its own setting.
+        for field in [
+            SettingsField::InboxLocation("/tmp/draction-inbox".into()),
+            SettingsField::DeleteSourceAfterIngest(false),
+            SettingsField::ConflictResolution("skip".into()),
+            SettingsField::DateSubfolders(true),
+            SettingsField::InboxSizeLimitGb(25),
+            SettingsField::AutoArchiveDays(0),
+            SettingsField::UndoWindowSeconds(120),
+            SettingsField::UndoHistoryDepth(25),
+            SettingsField::MatchPolicy("all_matches".into()),
+            SettingsField::Concurrency(4),
+            SettingsField::UnmatchedFilesPolicy("archive".into()),
+            SettingsField::NodeFailurePolicy("continue".into()),
+            SettingsField::AutoRetry(true),
+            SettingsField::KeepPartialArtifacts(true),
+            SettingsField::ToastOnSuccess(false),
+            SettingsField::ToastOnFailure(false),
+            SettingsField::NotificationSound("draky".into()),
+        ] {
+            let _ = update(&mut state, Message::SettingChanged(field));
+        }
+
+        // Land the in-flight save the way its task would.
+        let latest = state.settings.clone().unwrap();
+        runtime.save_settings(&latest).await.unwrap();
+        let _ = update(&mut state, Message::SettingsSaved(Ok(Box::new(latest))));
+
+        let reloaded = runtime.load_settings().await.unwrap();
+        assert_eq!(reloaded.inbox_location, "/tmp/draction-inbox");
+        assert!(!reloaded.delete_source_after_ingest);
+        assert_eq!(reloaded.conflict_resolution, "skip");
+        assert!(reloaded.date_subfolders);
+        assert_eq!(reloaded.inbox_size_limit_gb, 25);
+        assert_eq!(reloaded.auto_archive_days, 0);
+        assert_eq!(reloaded.undo_window_seconds, 120);
+        assert_eq!(reloaded.undo_history_depth, 25);
+        assert_eq!(reloaded.match_policy, "all_matches");
+        assert_eq!(reloaded.concurrency, 4);
+        assert_eq!(reloaded.unmatched_files_policy, "archive");
+        assert_eq!(reloaded.node_failure_policy, "continue");
+        assert!(reloaded.auto_retry);
+        assert!(reloaded.keep_partial_artifacts);
+        assert!(!reloaded.toast_on_success);
+        assert!(!reloaded.toast_on_failure);
+        assert_eq!(reloaded.notification_sound, "draky");
+    }
+
+    #[tokio::test]
+    async fn draky_position_reset_writes_three_fields_and_saves_once() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9615)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings {
+                draky_size: "large".into(),
+                draky_overlay_visible: false,
+                draky_snap_to_corner: false,
+                ..Settings::default()
+            }),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        let task = update(&mut state, Message::DrakyPositionReset);
+        assert_eq!(task.units(), 1, "the reset must start one save");
+
+        let settings = state.settings.as_ref().unwrap();
+        assert_eq!(settings.draky_size, "medium");
+        assert!(settings.draky_overlay_visible);
+        assert!(settings.draky_snap_to_corner);
+    }
+
+    #[test]
+    fn a_dangerous_node_toggle_keeps_the_enabled_flag_in_step() {
+        let mut state = App {
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::DangerousNode {
+                key: "exec".into(),
+                enabled: true,
+            }),
+        );
+        let settings = state.settings.as_ref().unwrap();
+        assert_eq!(
+            settings.allowed_dangerous_nodes,
+            vec!["exec".to_string()],
+            "the node joins the list"
+        );
+        assert!(
+            settings.dangerous_nodes_enabled,
+            "a non-empty list turns the flag on"
+        );
+
+        // Turning the last one off clears the flag again.
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::DangerousNode {
+                key: "exec".into(),
+                enabled: false,
+            }),
+        );
+        let settings = state.settings.as_ref().unwrap();
+        assert!(settings.allowed_dangerous_nodes.is_empty());
+        assert!(!settings.dangerous_nodes_enabled);
+    }
+
+    #[test]
+    fn a_confirmation_toggle_edits_the_list_in_place() {
+        // The defaults already require both confirmations.
+        let mut state = App {
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+        assert_eq!(state.settings.as_ref().unwrap().require_confirmation_for.len(), 2);
+
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::Confirmation {
+                key: "batch_ingest".into(),
+                enabled: false,
+            }),
+        );
+        assert_eq!(
+            state.settings.as_ref().unwrap().require_confirmation_for,
+            vec!["system_folders".to_string()],
+            "turning one off leaves the other"
+        );
+
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::Confirmation {
+                key: "batch_ingest".into(),
+                enabled: true,
+            }),
+        );
+        assert_eq!(
+            state.settings.as_ref().unwrap().require_confirmation_for,
+            vec!["system_folders".to_string(), "batch_ingest".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_scope_draft_is_trimmed_and_duplicates_are_refused() {
+        let mut state = App {
+            settings: Some(Settings {
+                allowed_path_scopes: vec!["~/Draction/Work".into()],
+                ..Settings::default()
+            }),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        // The draft already holds a listed path, so nothing happens.
+        let task = update(&mut state, Message::AddScope);
+        assert_eq!(task.units(), 0);
+        assert!(!state.settings_dirty, "a refused add must not dirty the state");
+        assert_eq!(state.settings.as_ref().unwrap().allowed_path_scopes.len(), 1);
+
+        // A blank draft does nothing either.
+        let _ = update(&mut state, Message::ScopeDraftChanged("   ".into()));
+        let _ = update(&mut state, Message::AddScope);
+        assert_eq!(state.settings.as_ref().unwrap().allowed_path_scopes.len(), 1);
+
+        // A trimmed new path is appended.
+        let _ = update(
+            &mut state,
+            Message::ScopeDraftChanged("  ~/Draction/Downloads  ".into()),
+        );
+        let _ = update(&mut state, Message::AddScope);
+        assert_eq!(
+            state.settings.as_ref().unwrap().allowed_path_scopes,
+            vec![
+                "~/Draction/Work".to_string(),
+                "~/Draction/Downloads".to_string()
+            ]
+        );
+        assert!(state.settings_dirty);
+    }
+
+    #[test]
+    fn removing_a_scope_filters_it_out_by_index() {
+        let mut state = App {
+            settings: Some(Settings {
+                allowed_path_scopes: vec!["/a".into(), "/b".into(), "/c".into()],
+                ..Settings::default()
+            }),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        // The pane builds the next list by index, exactly as the React row does.
+        let next: Vec<String> = state
+            .settings
+            .as_ref()
+            .unwrap()
+            .allowed_path_scopes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 1)
+            .map(|(_, path)| path.clone())
+            .collect();
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::AllowedPathScopes(next)),
+        );
+
+        assert_eq!(
+            state.settings.as_ref().unwrap().allowed_path_scopes,
+            vec!["/a".to_string(), "/c".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn draky_and_safety_values_round_trip_through_a_save() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9616)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        for field in [
+            SettingsField::DrakySize("large".into()),
+            SettingsField::DrakyOverlayVisible(false),
+            SettingsField::DrakyAlwaysOnTop(true),
+            SettingsField::DrakySnapToCorner(false),
+            SettingsField::DrakyPersonality("silent".into()),
+            SettingsField::DrakyBurpOnSuccess(true),
+            SettingsField::DrakyIdleBehaviors(false),
+            SettingsField::DrakyFileTypeMunch(true),
+            SettingsField::AllowedPathScopes(vec!["~/Work".into()]),
+            SettingsField::DangerousNode {
+                key: "ssh".into(),
+                enabled: true,
+            },
+            // Both confirmations are on by default; this turns one off.
+            SettingsField::Confirmation {
+                key: "batch_ingest".into(),
+                enabled: false,
+            },
+        ] {
+            let _ = update(&mut state, Message::SettingChanged(field));
+        }
+
+        // Land the in-flight save the way its task would.
+        let latest = state.settings.clone().unwrap();
+        runtime.save_settings(&latest).await.unwrap();
+        let _ = update(&mut state, Message::SettingsSaved(Ok(Box::new(latest))));
+
+        let reloaded = runtime.load_settings().await.unwrap();
+        assert_eq!(reloaded.draky_size, "large");
+        assert!(!reloaded.draky_overlay_visible);
+        assert!(reloaded.draky_always_on_top);
+        assert!(!reloaded.draky_snap_to_corner);
+        assert_eq!(reloaded.draky_personality, "silent");
+        assert!(reloaded.draky_burp_on_success);
+        assert!(!reloaded.draky_idle_behaviors);
+        assert!(reloaded.draky_file_type_munch);
+        assert_eq!(reloaded.allowed_path_scopes, vec!["~/Work".to_string()]);
+        assert_eq!(reloaded.allowed_dangerous_nodes, vec!["ssh".to_string()]);
+        assert!(reloaded.dangerous_nodes_enabled);
+        assert_eq!(
+            reloaded.require_confirmation_for,
+            vec!["system_folders".to_string()],
+            "the default list survives with one entry removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn boot_records_the_current_token() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9617)
+            .await
+            .unwrap();
+
+        let mut state = App::default();
+        let _ = update(&mut state, Message::Bootstrapped(Ok(runtime.clone())));
+
+        assert_eq!(
+            state.token.as_deref(),
+            Some(runtime.current_auth_token().as_str()),
+            "the Connections pane masks the token the runtime holds"
+        );
+    }
+
+    #[test]
+    fn token_rotation_reports_success_and_failure() {
+        let mut state = App {
+            token: Some("old-token".into()),
+            ..Default::default()
+        };
+
+        let _ = update(&mut state, Message::TokenRotated(Ok("new-token".into())));
+        assert_eq!(state.token.as_deref(), Some("new-token"));
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Success);
+        assert_eq!(state.toasts[0].title, "Bearer token rotated");
+
+        let _ = update(&mut state, Message::TokenRotated(Err("disk full".into())));
+        assert_eq!(
+            state.token.as_deref(),
+            Some("new-token"),
+            "a failed rotation keeps the token in effect"
+        );
+        assert_eq!(state.toasts.len(), 2);
+        assert_eq!(state.toasts[1].tone, ToastTone::Error);
+        assert_eq!(state.toasts[1].title, "Could not rotate token");
+        assert_eq!(state.toasts[1].description.as_deref(), Some("disk full"));
+    }
+
+    #[test]
+    fn the_confirm_dialog_opens_and_cancels() {
+        let mut state = App::default();
+
+        let _ = update(&mut state, Message::ConfirmRequested(ConfirmAction::ClearDatabase));
+        assert_eq!(state.confirm, Some(ConfirmAction::ClearDatabase));
+
+        let _ = update(&mut state, Message::ConfirmCancel);
+        assert!(state.confirm.is_none());
+
+        // The backdrop and the close button cancel too.
+        let _ = update(&mut state, Message::ConfirmRequested(ConfirmAction::EraseRuntime));
+        let _ = update(&mut state, Message::CloseDialog);
+        assert!(state.confirm.is_none());
+    }
+
+    #[test]
+    fn confirm_proceed_without_a_runtime_keeps_the_dialog() {
+        let mut state = App {
+            confirm: Some(ConfirmAction::ClearDatabase),
+            ..Default::default()
+        };
+
+        let task = update(&mut state, Message::ConfirmProceed);
+        assert_eq!(task.units(), 0);
+        assert_eq!(
+            state.confirm,
+            Some(ConfirmAction::ClearDatabase),
+            "the action must not be lost"
+        );
+    }
+
+    #[tokio::test]
+    async fn danger_finished_toasts_and_reloads() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9618)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        let task = update(
+            &mut state,
+            Message::DangerFinished(Ok(ConfirmAction::ClearDatabase)),
+        );
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Success);
+        assert_eq!(state.toasts[0].title, "Database history cleared");
+        // The settings reload and both list refreshes start.
+        assert_eq!(task.units(), 3, "load_settings + load_runs + load_rules");
+
+        // A failure says why.
+        let _ = update(&mut state, Message::DangerFinished(Err("disk full".into())));
+        assert_eq!(state.toasts.len(), 2);
+        assert_eq!(state.toasts[1].tone, ToastTone::Error);
+        assert_eq!(state.toasts[1].title, "Command failed");
+        assert_eq!(state.toasts[1].description.as_deref(), Some("disk full"));
+    }
+
+    #[tokio::test]
+    async fn reset_defaults_starts_one_task_and_reports_both_outcomes() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9619)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            ..Default::default()
+        };
+
+        let task = update(&mut state, Message::ResetDefaults);
+        assert_eq!(task.units(), 1, "the reset runs as one task");
+
+        let task = update(&mut state, Message::ResetFinished(Ok(())));
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Success);
+        assert_eq!(state.toasts[0].title, "Settings reset");
+        assert_eq!(task.units(), 1, "the settings reload starts");
+
+        let _ = update(&mut state, Message::ResetFinished(Err("no such section".into())));
+        assert_eq!(state.toasts.len(), 2);
+        assert_eq!(state.toasts[1].tone, ToastTone::Error);
+        assert_eq!(state.toasts[1].title, "Reset failed");
+        assert_eq!(
+            state.toasts[1].description.as_deref(),
+            Some("no such section")
+        );
+    }
+
+    #[tokio::test]
+    async fn connections_and_advanced_values_round_trip_through_a_save() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9620)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            settings: Some(Settings::default()),
+            settings_persisted: Some(Settings::default()),
+            ..Default::default()
+        };
+
+        for field in [
+            SettingsField::ApiBindAddress("127.0.0.2".into()),
+            SettingsField::PairingCode("DRK-XXXX-XXXX".into()),
+            SettingsField::OpenclawAutoSuggestRules(true),
+            SettingsField::OpenclawSendFileMetadata(false),
+            SettingsField::LogLevel("debug".into()),
+            SettingsField::LogRetentionDays(30),
+        ] {
+            let _ = update(&mut state, Message::SettingChanged(field));
+        }
+
+        // Land the in-flight save the way its task would.
+        let latest = state.settings.clone().unwrap();
+        runtime.save_settings(&latest).await.unwrap();
+        let _ = update(&mut state, Message::SettingsSaved(Ok(Box::new(latest))));
+
+        let reloaded = runtime.load_settings().await.unwrap();
+        assert_eq!(reloaded.api_bind_address, "127.0.0.2");
+        assert_eq!(reloaded.pairing_code, "DRK-XXXX-XXXX");
+        assert!(reloaded.openclaw_auto_suggest_rules);
+        assert!(!reloaded.openclaw_send_file_metadata);
+        assert_eq!(reloaded.log_level, "debug");
+        assert_eq!(reloaded.log_retention_days, 30);
+    }
+
+    #[test]
+    fn the_about_buttons_toast() {
+        let mut state = App::default();
+
+        // This build has no update channel, so the button says so.
+        let _ = update(&mut state, Message::CheckUpdates);
+        assert_eq!(state.toasts[0].title, "This build has no update channel.");
+        assert_eq!(state.toasts[0].tone, ToastTone::Default);
+
+        let _ = update(&mut state, Message::ShowReleaseNotes);
+        assert_eq!(state.toasts[1].title, "Release notes");
+        assert_eq!(
+            state.toasts[1].description.as_deref(),
+            Some("No bundled release notes yet.")
+        );
+    }
+
+    #[test]
+    fn the_system_theme_follows_the_os() {
+        let mut state = App {
+            settings: Some(Settings {
+                theme: "system".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        state.refresh_tokens();
+        // Without an OS report the system theme stays on dark.
+        assert_eq!(state.tokens().scheme, crate::theme::Scheme::Dark);
+
+        let _ = update(&mut state, Message::SystemTheme(iced::theme::Mode::Light));
+        assert_eq!(state.tokens().scheme, crate::theme::Scheme::Light);
+
+        let _ = update(&mut state, Message::SystemTheme(iced::theme::Mode::Dark));
+        assert_eq!(state.tokens().scheme, crate::theme::Scheme::Dark);
+
+        let _ = update(&mut state, Message::SystemTheme(iced::theme::Mode::None));
+        assert_eq!(state.tokens().scheme, crate::theme::Scheme::Dark);
+
+        // An explicit theme ignores the OS.
+        let _ = update(
+            &mut state,
+            Message::SettingChanged(SettingsField::Theme("dark".into())),
+        );
+        let _ = update(&mut state, Message::SystemTheme(iced::theme::Mode::Light));
+        assert_eq!(state.tokens().scheme, crate::theme::Scheme::Dark);
+    }
+
+    #[tokio::test]
+    async fn undo_limits_apply_when_the_settings_load() {
+        let tmp = TempDir::new().unwrap();
+        let runtime = DractionRuntime::bootstrap_with_base_and_port(tmp.path().to_path_buf(), 9621)
+            .await
+            .unwrap();
+
+        let mut state = App {
+            runtime: Some(runtime.clone()),
+            ..Default::default()
+        };
+
+        let settings = Settings {
+            undo_history_depth: 20,
+            undo_window_seconds: 60,
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::SettingsLoaded(Ok(Box::new(settings))));
+
+        let limits = runtime.undo_stack.lock().unwrap().limits();
+        assert_eq!(limits.depth, 20);
+        assert_eq!(limits.ttl_secs, 60);
     }
 }

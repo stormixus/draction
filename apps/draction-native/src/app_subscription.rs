@@ -12,7 +12,7 @@ use draction_app_core::DractionRuntime;
 use draction_events::EventBus;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::app::{App, Message, DROP_BATCH_WINDOW, TICK_INTERVAL};
+use super::app::{App, Message, DROP_BATCH_WINDOW, TEXT_DEBOUNCE, TICK_INTERVAL};
 
 pub fn subscription(state: &App) -> iced::Subscription<Message> {
     use iced::Subscription;
@@ -43,6 +43,22 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
     // window badly, and the batch must not wait for the next second.
     if state.drop_batch.closes_at.is_some() {
         subs.push(drop_batch_subscription());
+    }
+
+    // A text edit saves 600ms after the last keystroke. The stream ticks on the
+    // same interval; `update` compares against the real deadline, so a tick
+    // that lands mid-typing is ignored instead of saving early.
+    if state.text_edit.is_some() {
+        subs.push(text_debounce_subscription());
+    }
+
+    // While the setting says "system", the theme follows the OS.
+    if state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.theme == "system")
+    {
+        subs.push(iced::system::theme_changes().map(Message::SystemTheme));
     }
 
     // The 1s tick only refreshes relative times and expires toasts.
@@ -86,6 +102,20 @@ fn drop_batch_subscription() -> iced::Subscription<Message> {
         futures::stream::unfold((), |_| async {
             tokio::time::sleep(DROP_BATCH_WINDOW).await;
             Some((Message::DropBatchElapsed, ()))
+        })
+    })
+}
+
+/// A stream that ticks once per [`TEXT_DEBOUNCE`] while a text edit is open.
+///
+/// It does not know the deadline — `Subscription::run` takes a non-capturing
+/// `fn` — so it emits on a fixed cadence and `update` decides whether the
+/// window measured from the last keystroke has really closed.
+fn text_debounce_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(TEXT_DEBOUNCE).await;
+            Some((Message::TextDebounceElapsed, ()))
         })
     })
 }

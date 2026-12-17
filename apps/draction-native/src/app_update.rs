@@ -8,15 +8,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use draction_domain::settings::Settings;
 
 use super::app::{
-    App, Message, RuleToggle, ToastAction, ToastTone, UndoOutcome,
+    App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit, ToastAction, ToastTone,
+    UndoOutcome, TEXT_DEBOUNCE,
 };
 use crate::widgets::nav_item::Pane;
 
 pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
     match message {
         Message::Bootstrapped(Ok(runtime)) => {
+            // The Connections pane masks this token; rotation replaces it.
+            state.token = Some(runtime.current_auth_token());
             state.runtime = Some(runtime);
             let task = state.load_settings();
             iced::Task::batch([task, state.refresh()])
@@ -26,11 +30,135 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::SettingsLoaded(Ok(settings)) => {
-            state.settings = Some(*settings);
+            let loaded = *settings;
+            state.settings_persisted = Some(loaded.clone());
+            state.settings = Some(loaded.clone());
             state.refresh_tokens();
+            // Undo limits and the log level take effect at boot, not only
+            // after the first save.
+            if let Some(runtime) = state.runtime.as_ref() {
+                runtime.apply_undo_limits(&loaded);
+            }
+            sync_log_level(state);
+
+            // Snapshot mode takes over once the settings are in memory: the
+            // first shot is applied and the capture sequence starts.
+            if let Some(dir) = crate::snapshot::dir_from_env() {
+                tracing::info!(dir = %dir.display(), "snapshot mode starting");
+                state.snapshot = Some(crate::snapshot::Run { dir, index: 0 });
+                crate::snapshot::apply(state, &crate::snapshot::SHOTS[0]);
+                return snapshot_settle();
+            }
             iced::Task::none()
         }
         Message::SettingsLoaded(Err(_)) => iced::Task::none(),
+
+        Message::SettingChanged(field) => setting_changed(state, field),
+        Message::SettingsSaved(result) => settings_saved(state, result),
+        Message::TextChanged(field) => text_changed(state, field),
+        Message::TextCommit => text_commit(state),
+        Message::DrakyPositionReset => draky_position_reset(state),
+        Message::ScopeDraftChanged(value) => {
+            state.scope_draft = value;
+            iced::Task::none()
+        }
+        Message::AddScope => add_scope(state),
+        Message::SystemTheme(mode) => {
+            state.system_mode = Some(mode);
+            state.refresh_tokens();
+            iced::Task::none()
+        }
+        Message::RotateToken => rotate_token(state),
+        Message::TokenRotated(Ok(token)) => {
+            state.token = Some(token);
+            state.push_toast(
+                tr(state, "Bearer token rotated"),
+                None,
+                ToastTone::Success,
+                Duration::from_millis(3000),
+                None,
+            );
+            iced::Task::none()
+        }
+        Message::TokenRotated(Err(error)) => {
+            state.push_toast(
+                tr(state, "Could not rotate token"),
+                Some(error),
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+            iced::Task::none()
+        }
+        Message::RevealPath(path) => reveal_path(state, path),
+        Message::RevealFinished(result) => open_finished(state, result, "Database revealed"),
+        Message::OpenPath(path) => open_path(state, path),
+        Message::OpenFinished(result) => open_finished(state, result, "Log folder opened"),
+        Message::ViewOnGitHub => {
+            iced::Task::perform(
+                async { open_target(std::path::Path::new("https://github.com"), false) },
+                Message::GitHubOpened,
+            )
+        }
+        Message::GitHubOpened(Ok(())) => iced::Task::none(),
+        Message::GitHubOpened(Err(error)) => {
+            state.push_toast(
+                tr(state, "Command failed"),
+                Some(error),
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+            iced::Task::none()
+        }
+        Message::ResetDefaults => reset_defaults(state),
+        Message::ResetFinished(result) => reset_finished(state, result),
+        Message::ConfirmRequested(action) => {
+            state.confirm = Some(action);
+            iced::Task::none()
+        }
+        Message::ConfirmCancel => {
+            state.confirm = None;
+            iced::Task::none()
+        }
+        Message::ConfirmProceed => confirm_proceed(state),
+        Message::DangerFinished(result) => danger_finished(state, result),
+        Message::CheckUpdates => {
+            // This build has no update channel, so the button says so instead
+            // of claiming the app is up to date.
+            state.push_toast(
+                tr(state, "This build has no update channel."),
+                None,
+                ToastTone::Default,
+                Duration::from_millis(3000),
+                None,
+            );
+            iced::Task::none()
+        }
+        Message::ShowReleaseNotes => {
+            state.push_toast(
+                tr(state, "Release notes"),
+                Some(tr(state, "No bundled release notes yet.")),
+                ToastTone::Default,
+                Duration::from_millis(3000),
+                None,
+            );
+            iced::Task::none()
+        }
+        Message::TextDebounceElapsed => {
+            // The stream ticks every `TEXT_DEBOUNCE` from the moment the edit
+            // opened, so it can fire while the user is still typing. Commit
+            // only once the window measured from the *last* keystroke closed.
+            let closed = state
+                .text_edit
+                .as_ref()
+                .is_some_and(|edit| Instant::now() >= edit.closes_at);
+            if closed {
+                text_commit(state)
+            } else {
+                iced::Task::none()
+            }
+        }
 
         Message::RefreshRuns => state.load_runs(),
 
@@ -73,6 +201,8 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         }
         Message::CloseDialog => {
             state.selected_run = None;
+            // The confirm dialog's backdrop and close button are its Cancel.
+            state.confirm = None;
             iced::Task::none()
         }
 
@@ -235,7 +365,54 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         }
 
         Message::KeyPressed(shortcut) => handle_shortcut(state, shortcut),
+
+        Message::SnapshotCapture => {
+            let Some(window_id) = state.window_id else {
+                tracing::error!("snapshot capture without a window id");
+                return iced::Task::none();
+            };
+            iced::window::screenshot(window_id).map(Message::SnapshotShot)
+        }
+
+        Message::SnapshotShot(screenshot) => {
+            let Some((dir, index)) = state
+                .snapshot
+                .as_ref()
+                .map(|run| (run.dir.clone(), run.index))
+            else {
+                return iced::Task::none();
+            };
+
+            let name = crate::snapshot::file_name(&crate::snapshot::SHOTS[index]);
+            if let Err(error) = crate::snapshot::save(&dir, &screenshot, &name) {
+                tracing::error!(%error, %name, "snapshot save failed");
+                std::process::exit(1);
+            }
+            tracing::info!(%name, "snapshot saved");
+
+            let next = index + 1;
+            if next < crate::snapshot::SHOTS.len() {
+                if let Some(run) = state.snapshot.as_mut() {
+                    run.index = next;
+                }
+                crate::snapshot::apply(state, &crate::snapshot::SHOTS[next]);
+                return snapshot_settle();
+            }
+
+            tracing::info!("snapshot mode complete");
+            std::process::exit(0);
+        }
     }
+}
+
+/// Snapshot mode: wait for the new pane to render, then capture.
+fn snapshot_settle() -> iced::Task<Message> {
+    iced::Task::perform(
+        async {
+            tokio::time::sleep(crate::snapshot::RENDER_SETTLE).await;
+        },
+        |_| Message::SnapshotCapture,
+    )
 }
 
 impl App {
@@ -255,6 +432,377 @@ impl App {
             },
             Message::SettingsLoaded,
         )
+    }
+}
+
+/// Apply a settings change optimistically, then persist it.
+///
+/// Mirrors `updateSetting` in the React settings store: the UI moves before
+/// the write lands, and a failed write reverts to the last persisted state.
+fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message> {
+    let Some(settings) = state.settings.as_mut() else {
+        return iced::Task::none();
+    };
+    field.apply(settings);
+    // Theme and accent drive the tokens; language drives every label.
+    state.refresh_tokens();
+    state.settings_dirty = true;
+    sync_log_level(state);
+    maybe_start_save(state)
+}
+
+/// Apply a keystroke in a text settings field, but do not save yet.
+///
+/// The value lands in `settings` at once so the input keeps tracking it, and
+/// the save waits for [`Message::TextCommit`] (Enter) or the debounce window.
+fn text_changed(state: &mut App, field: SettingsField) -> iced::Task<Message> {
+    let Some(settings) = state.settings.as_mut() else {
+        return iced::Task::none();
+    };
+    field.apply(settings);
+    state.refresh_tokens();
+    state.settings_dirty = true;
+    state.text_edit = Some(TextEdit {
+        closes_at: Instant::now() + TEXT_DEBOUNCE,
+    });
+    iced::Task::none()
+}
+
+/// Save a pending text edit now, clearing the debounce window.
+fn text_commit(state: &mut App) -> iced::Task<Message> {
+    if state.text_edit.is_none() {
+        return iced::Task::none();
+    }
+    state.text_edit = None;
+    maybe_start_save(state)
+}
+
+/// The Draky hero card's "Reset position": the React pane writes three fields
+/// at once, so this applies them together and saves once.
+fn draky_position_reset(state: &mut App) -> iced::Task<Message> {
+    let Some(settings) = state.settings.as_mut() else {
+        return iced::Task::none();
+    };
+    settings.draky_size = "medium".to_string();
+    settings.draky_overlay_visible = true;
+    settings.draky_snap_to_corner = true;
+
+    state.refresh_tokens();
+    state.settings_dirty = true;
+    maybe_start_save(state)
+}
+
+/// Append the Safety pane's draft path to `allowed_path_scopes`.
+///
+/// Mirrors the React `Add` button: a blank or already-listed path does nothing.
+fn add_scope(state: &mut App) -> iced::Task<Message> {
+    let scope = state.scope_draft.trim().to_string();
+    if scope.is_empty() {
+        return iced::Task::none();
+    }
+
+    let Some(settings) = state.settings.as_mut() else {
+        return iced::Task::none();
+    };
+    if settings.allowed_path_scopes.contains(&scope) {
+        return iced::Task::none();
+    }
+    settings.allowed_path_scopes.push(scope);
+
+    state.settings_dirty = true;
+    maybe_start_save(state)
+}
+
+/// Push the current settings' log level into the tracing subscriber.
+fn sync_log_level(state: &App) {
+    if let Some(settings) = &state.settings {
+        crate::logging::apply(&settings.log_level);
+    }
+}
+
+/// Rotate the API bearer token.
+fn rotate_token(state: &mut App) -> iced::Task<Message> {
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    iced::Task::perform(
+        async move { runtime.rotate_auth_token().await.map_err(|e| e.to_string()) },
+        Message::TokenRotated,
+    )
+}
+
+/// Reveal a path in the file manager, mirroring the Tauri `reveal_path`.
+fn reveal_path(state: &mut App, path: String) -> iced::Task<Message> {
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    let target = runtime.expand_path(&path);
+    iced::Task::perform(async move { open_target(&target, true) }, Message::RevealFinished)
+}
+
+/// Open a path with the platform opener, mirroring the Tauri `open_path`.
+fn open_path(state: &mut App, path: String) -> iced::Task<Message> {
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    let target = runtime.expand_path(&path);
+    iced::Task::perform(async move { open_target(&target, false) }, Message::OpenFinished)
+}
+
+/// Report a finished open: the success toast names the action, the error
+/// toast is the generic "Command failed" the React `runCommand` uses.
+fn open_finished(
+    state: &mut App,
+    result: Result<(), String>,
+    success: &str,
+) -> iced::Task<Message> {
+    match result {
+        Ok(()) => {
+            state.push_toast(
+                tr(state, success),
+                None,
+                ToastTone::Success,
+                Duration::from_millis(3000),
+                None,
+            );
+        }
+        Err(error) => {
+            state.push_toast(
+                tr(state, "Command failed"),
+                Some(error),
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+        }
+    }
+    iced::Task::none()
+}
+
+/// Run the platform opener on `target`, mirroring the Tauri `reveal_path`
+/// and `open_path` commands. `reveal` adds `-R` on macOS, which selects the
+/// item in Finder instead of opening it.
+fn open_target(target: &std::path::Path, reveal: bool) -> Result<(), String> {
+    // `open_path` opens a file's parent folder, matching the Tauri command.
+    let target = if !reveal && target.is_file() {
+        target.parent().unwrap_or(target).to_path_buf()
+    } else {
+        target.to_path_buf()
+    };
+
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        if reveal {
+            c.arg("-R");
+        }
+        c.arg(&target);
+        c
+    } else if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&target);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&target);
+        c
+    };
+    cmd.status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Reset General, Inbox and Draky back to their defaults, in that order.
+fn reset_defaults(state: &mut App) -> iced::Task<Message> {
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    iced::Task::perform(
+        async move {
+            for section in ["general", "inbox", "draky"] {
+                runtime
+                    .reset_settings_section(section)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
+        Message::ResetFinished,
+    )
+}
+
+/// Report a finished reset: success reloads the settings so the panes show
+/// the defaults; failure says why.
+fn reset_finished(state: &mut App, result: Result<(), String>) -> iced::Task<Message> {
+    match result {
+        Ok(()) => {
+            state.push_toast(
+                tr(state, "Settings reset"),
+                None,
+                ToastTone::Success,
+                Duration::from_millis(3000),
+                None,
+            );
+            state.load_settings()
+        }
+        Err(error) => {
+            state.push_toast(
+                tr(state, "Reset failed"),
+                Some(error),
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+            iced::Task::none()
+        }
+    }
+}
+
+/// Run the confirmed destructive action.
+fn confirm_proceed(state: &mut App) -> iced::Task<Message> {
+    // The runtime check comes first: without it the dialog stays open
+    // instead of losing the pending action.
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    let Some(action) = state.confirm.take() else {
+        return iced::Task::none();
+    };
+    iced::Task::perform(
+        async move {
+            let result = match action {
+                ConfirmAction::ClearDatabase => {
+                    runtime.clear_history().map_err(|e| e.to_string())
+                }
+                ConfirmAction::EraseRuntime => runtime
+                    .erase_runtime_data()
+                    .await
+                    .map_err(|e| e.to_string()),
+            };
+            result.map(|()| action)
+        },
+        Message::DangerFinished,
+    )
+}
+
+/// Report a finished destructive action: the toast names it, then the lists
+/// and the settings reload, because both actions wipe what they show.
+fn danger_finished(
+    state: &mut App,
+    result: Result<ConfirmAction, String>,
+) -> iced::Task<Message> {
+    match result {
+        Ok(action) => {
+            let success = match action {
+                ConfirmAction::ClearDatabase => "Database history cleared",
+                ConfirmAction::EraseRuntime => "Runtime data erased",
+            };
+            state.push_toast(
+                tr(state, success),
+                None,
+                ToastTone::Success,
+                Duration::from_millis(3000),
+                None,
+            );
+            // Erase reseeds the settings and the rule files; clear empties
+            // the runs list. Both need a reload to show the truth.
+            let reload = state.load_settings();
+            let refresh = state.refresh();
+            iced::Task::batch([reload, refresh])
+        }
+        Err(error) => {
+            state.push_toast(
+                tr(state, "Command failed"),
+                Some(error),
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+            iced::Task::none()
+        }
+    }
+}
+
+/// Start a settings save unless one is already in flight.
+///
+/// Saves are serialised: while one runs, further changes only set the dirty
+/// flag, and the next save snapshots the latest state. That is what keeps an
+/// older save from overwriting a newer one.
+fn maybe_start_save(state: &mut App) -> iced::Task<Message> {
+    if state.settings_saving || !state.settings_dirty {
+        return iced::Task::none();
+    }
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    let Some(snapshot) = state.settings.clone() else {
+        return iced::Task::none();
+    };
+
+    // The same limits the HTTP API enforces. An invalid value never reaches the
+    // disk: the UI goes back to what is persisted and says why.
+    if let Err(error) = draction_app_core::settings_ops::validate_settings(&snapshot) {
+        state.settings_dirty = false;
+        if let Some(persisted) = state.settings_persisted.clone() {
+            state.settings = Some(persisted);
+            state.refresh_tokens();
+        }
+        state.push_toast(
+            format!("{} {error}", tr(state, "Failed to save settings:")),
+            None,
+            ToastTone::Error,
+            Duration::from_millis(6000),
+            None,
+        );
+        return iced::Task::none();
+    }
+
+    state.settings_saving = true;
+    state.settings_dirty = false;
+
+    iced::Task::perform(
+        async move {
+            runtime
+                .save_settings(&snapshot)
+                .await
+                .map(|()| Box::new(snapshot))
+                .map_err(|e| e.to_string())
+        },
+        Message::SettingsSaved,
+    )
+}
+
+/// Handle a finished save: record what reached the disk, revert on failure,
+/// and start the queued save when one is pending.
+fn settings_saved(
+    state: &mut App,
+    result: Result<Box<Settings>, String>,
+) -> iced::Task<Message> {
+    state.settings_saving = false;
+
+    match result {
+        Ok(persisted) => {
+            state.settings_persisted = Some(*persisted);
+            // Changes that arrived during the save start the next one now,
+            // with the latest state as the snapshot.
+            maybe_start_save(state)
+        }
+        Err(error) => {
+            // Revert to what is actually on disk and say why.
+            if let Some(persisted) = state.settings_persisted.clone() {
+                state.settings = Some(persisted);
+                state.refresh_tokens();
+            }
+            state.settings_dirty = false;
+            // The reverted settings may carry a different log level.
+            sync_log_level(state);
+            state.push_toast(
+                format!("{} {error}", tr(state, "Failed to save settings:")),
+                None,
+                ToastTone::Error,
+                Duration::from_millis(6000),
+                None,
+            );
+            iced::Task::none()
+        }
     }
 }
 

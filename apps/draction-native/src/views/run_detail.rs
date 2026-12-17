@@ -32,7 +32,16 @@ fn id_card<'a>(tokens: &'a Tokens, label: String, value: String) -> El<'a> {
 }
 
 /// Render the modal for `run`.
-pub fn view<'a>(tokens: &'a Tokens, run: &'a RunDetail, locale: Locale, retrying: bool) -> El<'a> {
+///
+/// `date_format` is the General pane's date pattern, applied to the Started
+/// and Finished timestamps.
+pub fn view<'a>(
+    tokens: &'a Tokens,
+    run: &'a RunDetail,
+    locale: Locale,
+    retrying: bool,
+    date_format: &str,
+) -> El<'a> {
     let status = RunStatus::parse(&run.summary.status);
 
     // A failed run's detail names the failure before offering the retry.
@@ -65,14 +74,14 @@ pub fn view<'a>(tokens: &'a Tokens, run: &'a RunDetail, locale: Locale, retrying
     let mut times: Vec<El<'a>> = vec![id_card(
         tokens,
         tr(locale, "Started"),
-        format_time(&run.summary.started_at),
+        format_time(&run.summary.started_at, date_format),
     )];
 
     if let Some(finished) = &run.summary.finished_at {
         times.push(id_card(
             tokens,
             tr(locale, "Finished"),
-            format_time(finished),
+            format_time(finished, date_format),
         ));
     }
 

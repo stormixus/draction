@@ -28,16 +28,21 @@ pub fn switch<'a>(
     enabled: bool,
     on_toggle: Option<Message>,
 ) -> El<'a> {
-    let track_color = if enabled {
-        tokens.accent
-    } else {
-        tokens.palette.surface_2
-    };
-    let border_color = if enabled {
-        tokens.accent
-    } else {
-        tokens.palette.border
-    };
+    tinted(tokens, enabled, on_toggle, tokens.accent)
+}
+
+/// A toggle painted with `color` instead of the accent.
+///
+/// The Draky pane passes `palette.draky`, matching the React
+/// `data-[state=checked]:bg-draky` class.
+pub fn tinted<'a>(
+    tokens: &'a Tokens,
+    enabled: bool,
+    on_toggle: Option<Message>,
+    color: iced::Color,
+) -> El<'a> {
+    let track_color = if enabled { color } else { tokens.palette.surface_2 };
+    let border_color = if enabled { color } else { tokens.palette.border };
 
     // The thumb sits at one end of the track or the other.
     let thumb = container(Space::new().width(THUMB).height(THUMB))
@@ -54,9 +59,11 @@ pub fn switch<'a>(
 
     let offset = if enabled { THUMB_ON } else { THUMB_OFF };
 
+    // `center_y` keeps the thumb on the track's midline; a plain `height`
+    // would leave the 14px row at the top of the 20px track.
     let track = container(row![Space::new().width(offset), thumb])
         .width(TRACK_W)
-        .height(TRACK_H)
+        .center_y(TRACK_H)
         .style(move |_| iced::widget::container::Style {
             background: Some(Background::Color(track_color)),
             border: Border {

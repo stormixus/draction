@@ -9,7 +9,9 @@ mod app_subscription;
 mod format;
 mod i18n;
 mod keyboard;
+mod logging;
 mod shell;
+mod snapshot;
 mod theme;
 mod views;
 mod widgets;
@@ -24,9 +26,9 @@ const WINDOW_SIZE: Size = Size::new(900.0, 640.0);
 const WINDOW_MIN_SIZE: Size = Size::new(720.0, 480.0);
 
 fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // The subscriber carries a reloadable filter: the `log_level` setting
+    // pushes into it through `logging::apply` once the settings load.
+    logging::init();
 
     // A daemon rather than `iced::application`: the overlay window arrives later
     // and a daemon opens the main window itself instead of assuming one.
@@ -40,10 +42,12 @@ fn main() -> iced::Result {
 
 /// Bootstrap the runtime and open the main window.
 fn boot() -> (App, Task<Message>) {
-    // A daemon opens no window by default, so ask for the main one.
-    // `window::open` reports the id of the window it created; the task is
-    // mapped away because the id is already known from the tuple.
-    let (window_id, _opened) = window::open(window::Settings {
+    // A daemon opens no window by default: the window is created when the
+    // task from `window::open` runs, so that task must be part of the batch
+    // boot returns. Its output (the id) is already known from the tuple, so
+    // the result is discarded and only the side effect — opening the window —
+    // is kept.
+    let (window_id, opened) = window::open(window::Settings {
         size: WINDOW_SIZE,
         min_size: Some(WINDOW_MIN_SIZE),
         ..window::Settings::default()
@@ -58,9 +62,12 @@ fn boot() -> (App, Task<Message>) {
         Message::Bootstrapped,
     );
 
+    // The OS theme mode, so `"system"` resolves to light or dark at once.
+    let system_theme = iced::system::theme().map(Message::SystemTheme);
+
     (
         App::with_window(window_id),
-        bootstrap,
+        Task::batch([bootstrap, system_theme, opened.discard()]),
     )
 }
 

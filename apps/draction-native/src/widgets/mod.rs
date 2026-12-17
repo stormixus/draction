@@ -10,6 +10,7 @@ pub mod card;
 pub mod dialog;
 pub mod nav_item;
 pub mod pill;
+pub mod settings;
 pub mod status_dot;
 pub mod switch;
 pub mod toast;

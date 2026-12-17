@@ -1,0 +1,393 @@
+//! The Draky settings pane — ported from
+//! `components/settings/panes/DrakyPane.tsx`.
+//!
+//! The hero card's `DrakySprite` is a Lottie animation the iced app has no
+//! asset for, so the frame holds a static Draky mark instead and the React
+//! "Wave hello" button — which only drives that preview — is left out. Every
+//! setting row is ported.
+
+use draction_domain::settings::Settings;
+use iced::widget::{Space, column, container, row, slider, text};
+use iced::{Alignment, Background, Border, Color, Fill, Padding};
+
+use crate::app::{Message, SettingsField};
+use crate::i18n::{Locale, tr};
+use crate::theme::{Tokens, radii, spacing, type_scale};
+use crate::widgets::{El, buttons, pill, settings, switch};
+
+use super::{row_label, string_select};
+
+/// The display state of the Draky pane.
+pub struct DrakyView<'a> {
+    /// The current settings.
+    pub settings: &'a Settings,
+    /// Locale for labels.
+    pub locale: Locale,
+}
+
+/// `DRAKY_PERSONALITY_OPTIONS`.
+const PERSONALITY_OPTIONS: [(&str, &str); 3] = [
+    ("friendly", "Friendly (default)"),
+    ("professional", "Professional"),
+    ("silent", "Silent"),
+];
+
+/// The sprite frame — `h-[168px] w-[168px]`.
+const SPRITE_BOX: f32 = 168.0;
+/// The static mark standing in for the sprite.
+const SPRITE_MARK: f32 = 64.0;
+/// The size track — `w-[120px]`.
+const TRACK_WIDTH: f32 = 120.0;
+/// The thumb — `h-3 w-3`.
+const THUMB_RADIUS: f32 = 6.0;
+
+/// Render the Draky pane.
+pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
+    let locale = state.locale;
+    let settings = state.settings;
+
+    column![
+        settings::pane_header(
+            // The React pane does not translate its title.
+            tokens,
+            "Draky".to_string(),
+            Some(tr(
+                locale,
+                "Your desktop fairy. Tune how she looks, where she lives and how chatty she is.",
+            )),
+        ),
+        hero(tokens, locale),
+        presence(tokens, locale, settings),
+        personality(tokens, locale, settings),
+        file_reactions(tokens, locale, settings),
+    ]
+    .spacing(0.0)
+    .width(Fill)
+    .into()
+}
+
+/// The hero card: sprite frame, heading, chip, description and the reset
+/// button. `mb-6 flex gap-[18px] rounded-xl border border-border p-[18px]`.
+fn hero<'a>(tokens: &'a Tokens, locale: Locale) -> El<'a> {
+    // iced has no radial gradient, so the frame is a flat Draky wash on the
+    // surface, the same stand-in the sidebar brand mark uses.
+    let mark = container(Space::new().width(SPRITE_MARK).height(SPRITE_MARK))
+        .width(SPRITE_MARK)
+        .height(SPRITE_MARK)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(tokens.palette.draky)),
+            border: Border {
+                radius: radii::FULL.into(),
+                ..Border::default()
+            },
+            ..iced::widget::container::Style::default()
+        });
+
+    // `center_x`/`center_y` would overwrite the fixed box with `Fill` and the
+    // frame would eat half the card; align keeps the 168px box and centers
+    // the mark inside it.
+    let frame = container(mark)
+        .width(SPRITE_BOX)
+        .height(SPRITE_BOX)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(tokens.palette.tint(
+                tokens.palette.draky,
+                0.12,
+            ))),
+            border: Border {
+                radius: 14.0.into(),
+                ..Border::default()
+            },
+            ..iced::widget::container::Style::default()
+        });
+
+    let heading = row![
+        text("Draky")
+            .size(type_scale::LG)
+            .color(tokens.palette.text),
+        pill::tinted_chip(tokens, tr(locale, "Idle · awake"), tokens.palette.draky),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+
+    let description = text(tr(
+        locale,
+        "A tiny teal dragon that lives at the corner of your screen. Drop files onto her — she eats them, sorts them, and burps a little log.",
+    ))
+    .size(type_scale::MD)
+    .color(tokens.palette.text_muted)
+    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+
+    let info = column![
+        heading,
+        description,
+        buttons::button_widget(
+            tokens,
+            tr(locale, "Reset position"),
+            buttons::Variant::Ghost,
+            Some(Message::DrakyPositionReset),
+        ),
+    ]
+    .spacing(spacing::SM)
+    .width(Fill);
+
+    let card = container(
+        row![frame, info]
+            .spacing(18.0)
+            .align_y(Alignment::Center)
+            .width(Fill),
+    )
+    .padding(18.0)
+    .width(Fill)
+    .style(move |_| iced::widget::container::Style {
+        background: Some(Background::Color(tokens.palette.surface)),
+        border: Border {
+            color: tokens.palette.border,
+            width: 1.0,
+            radius: radii::XL.into(),
+        },
+        ..iced::widget::container::Style::default()
+    });
+
+    // `mb-6`.
+    container(card)
+        .width(Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 24.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+/// The Presence section, including the S/M/L size slider.
+fn presence<'a>(tokens: &'a Tokens, locale: Locale, settings: &Settings) -> El<'a> {
+    settings::section(
+        tokens,
+        tr(locale, "Presence"),
+        None,
+        column![
+            draky_switch_row(
+                tokens,
+                locale,
+                row_label(
+                    tokens,
+                    locale,
+                    "draky_overlay_visible",
+                    "Show overlay",
+                ),
+                Some("Hide Draky entirely; ingests still work via menu bar."),
+                settings.draky_overlay_visible,
+                SettingsField::DrakyOverlayVisible,
+                false,
+            ),
+            draky_switch_row(
+                tokens,
+                locale,
+                row_label(tokens, locale, "draky_always_on_top", "Always on top"),
+                None,
+                settings.draky_always_on_top,
+                SettingsField::DrakyAlwaysOnTop,
+                false,
+            ),
+            draky_switch_row(
+                tokens,
+                locale,
+                row_label(tokens, locale, "draky_snap_to_corner", "Snap to corner"),
+                Some("Lock Draky to whichever corner you drag her to."),
+                settings.draky_snap_to_corner,
+                SettingsField::DrakySnapToCorner,
+                false,
+            ),
+            size_row(tokens, locale, &settings.draky_size),
+        ]
+        .spacing(0.0)
+        .width(Fill)
+        .into(),
+    )
+}
+
+/// The Personality section.
+fn personality<'a>(tokens: &'a Tokens, locale: Locale, settings: &Settings) -> El<'a> {
+    settings::section(
+        tokens,
+        tr(locale, "Personality"),
+        None,
+        column![
+            settings::row_with_label(
+                tokens,
+                row_label(tokens, locale, "draky_personality", "Voice"),
+                Some(tr(locale, "How chatty Draky's toasts and tooltips are.")),
+                false,
+                string_select(
+                    tokens,
+                    locale,
+                    &PERSONALITY_OPTIONS,
+                    &settings.draky_personality,
+                    SettingsField::DrakyPersonality,
+                ),
+            ),
+            draky_switch_row(
+                tokens,
+                locale,
+                row_label(
+                    tokens,
+                    locale,
+                    "draky_burp_on_success",
+                    "Burp on success",
+                ),
+                Some("The cute exhale animation after eating files."),
+                settings.draky_burp_on_success,
+                SettingsField::DrakyBurpOnSuccess,
+                false,
+            ),
+            draky_switch_row(
+                tokens,
+                locale,
+                row_label(tokens, locale, "draky_idle_behaviors", "Idle behaviors"),
+                Some("Yawn, stretch, look at the cursor when bored."),
+                settings.draky_idle_behaviors,
+                SettingsField::DrakyIdleBehaviors,
+                true,
+            ),
+        ]
+        .spacing(0.0)
+        .width(Fill)
+        .into(),
+    )
+}
+
+/// The File reactions section.
+fn file_reactions<'a>(tokens: &'a Tokens, locale: Locale, settings: &Settings) -> El<'a> {
+    settings::section(
+        tokens,
+        tr(locale, "File reactions"),
+        None,
+        column![draky_switch_row(
+            tokens,
+            locale,
+            row_label(
+                tokens,
+                locale,
+                "draky_file_type_munch",
+                "Show file-type munch",
+            ),
+            Some("Different chew animation per common type."),
+            settings.draky_file_type_munch,
+            SettingsField::DrakyFileTypeMunch,
+            true,
+        )]
+        .spacing(0.0)
+        .width(Fill)
+        .into(),
+    )
+}
+
+/// A row whose switch is Draky-tinted, matching the React
+/// `data-[state=checked]:bg-draky` class.
+///
+/// `label` is the caller-built label — pass it through [`row_label`] so the
+/// "Not active yet" chip appears.
+fn draky_switch_row<'a>(
+    tokens: &'a Tokens,
+    locale: Locale,
+    label: El<'a>,
+    hint: Option<&'static str>,
+    value: bool,
+    make: fn(bool) -> SettingsField,
+    last: bool,
+) -> El<'a> {
+    settings::row_with_label(
+        tokens,
+        label,
+        hint.map(|hint| tr(locale, hint)),
+        last,
+        switch::tinted(
+            tokens,
+            value,
+            Some(Message::SettingChanged(make(!value))),
+            tokens.palette.draky,
+        ),
+    )
+}
+
+/// The Size row: an `S` label, a three-stop slider and an `L` label.
+///
+/// The React control snaps to 33% / 66% / 100%; the iced slider does the same
+/// with a step of 1 over `0..=2`.
+fn size_row<'a>(tokens: &'a Tokens, locale: Locale, current: &str) -> El<'a> {
+    let index: u32 = match current {
+        "small" => 0,
+        "large" => 2,
+        _ => 1,
+    };
+
+    // The annotation pins the slider's `Theme`/`Renderer` so `.into()` knows
+    // which `Element` to build.
+    let track: El = slider(0..=2u32, index, |value| {
+        Message::SettingChanged(SettingsField::DrakySize(
+            size_from_index(value).to_string(),
+        ))
+    })
+    .width(TRACK_WIDTH)
+    .step(1u32)
+    .style(move |_: &iced::Theme, _: iced::widget::slider::Status| {
+        iced::widget::slider::Style {
+            rail: iced::widget::slider::Rail {
+                // The filled part comes first, the rest second.
+                backgrounds: (
+                    Background::Color(tokens.palette.draky),
+                    Background::Color(tokens.palette.surface_2),
+                ),
+                width: 4.0,
+                border: Border {
+                    radius: radii::FULL.into(),
+                    ..Border::default()
+                },
+            },
+            handle: iced::widget::slider::Handle {
+                shape: iced::widget::slider::HandleShape::Circle {
+                    radius: THUMB_RADIUS,
+                },
+                background: Background::Color(Color::WHITE),
+                border_width: 0.0,
+                border_color: Color::WHITE,
+            },
+        }
+    })
+    .into();
+
+    settings::row_with_label(
+        tokens,
+        row_label(tokens, locale, "draky_size", "Size"),
+        Some(tr(
+            locale,
+            "Affects the overlay window only — not the dashboard preview.",
+        )),
+        true,
+        row![
+            text("S")
+                .size(type_scale::XS)
+                .color(tokens.palette.text_subtle),
+            track,
+            text("L")
+                .size(type_scale::XS)
+                .color(tokens.palette.text_subtle),
+        ]
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center)
+        .into(),
+    )
+}
+
+/// The settings value behind a slider index.
+fn size_from_index(index: u32) -> &'static str {
+    match index {
+        0 => "small",
+        2 => "large",
+        _ => "medium",
+    }
+}

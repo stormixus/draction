@@ -76,10 +76,17 @@ pub fn file_name(name: Option<&str>, path: Option<&str>) -> String {
 /// `new Date(iso).toLocaleString()`.
 ///
 /// The React output depends on the browser locale; this keeps the iced port
-/// stable and still readable under both locales.
-pub fn format_time(iso: &str) -> String {
+/// stable and still readable under both locales. `date_format` picks the
+/// date part's pattern — the three options the General pane offers; anything
+/// unrecognized falls back to `YYYY-MM-DD`.
+pub fn format_time(iso: &str, date_format: &str) -> String {
+    let pattern = match date_format {
+        "MM/DD/YYYY" => "%m/%d/%Y %H:%M:%S",
+        "DD/MM/YYYY" => "%d/%m/%Y %H:%M:%S",
+        _ => "%Y-%m-%d %H:%M:%S",
+    };
     match parse(iso) {
-        Some(at) => at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        Some(at) => at.format(pattern).to_string(),
         None => iso.to_string(),
     }
 }
@@ -194,7 +201,16 @@ mod tests {
 
     #[test]
     fn format_time_is_stable_and_falls_back() {
-        assert_eq!(format_time(&at(0).to_rfc3339()), "2023-11-14 22:13:20");
-        assert_eq!(format_time("raw"), "raw");
+        assert_eq!(format_time(&at(0).to_rfc3339(), "YYYY-MM-DD"), "2023-11-14 22:13:20");
+        assert_eq!(format_time("raw", "YYYY-MM-DD"), "raw");
+    }
+
+    #[test]
+    fn format_time_follows_the_date_format_setting() {
+        let iso = at(0).to_rfc3339();
+        assert_eq!(format_time(&iso, "MM/DD/YYYY"), "11/14/2023 22:13:20");
+        assert_eq!(format_time(&iso, "DD/MM/YYYY"), "14/11/2023 22:13:20");
+        // An unrecognized pattern falls back to the default.
+        assert_eq!(format_time(&iso, "nonsense"), "2023-11-14 22:13:20");
     }
 }

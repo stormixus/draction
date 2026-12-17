@@ -646,58 +646,48 @@ Source: `apps/draction-desktop/src/styles.css`.
 
 The following settings fields exist in the React UI and are persisted to `settings.json`, but no code in `crates/` reads them to change runtime behavior. They are stored but inert.
 
-Verified by grepping `crates/` for each field name:
+The iced port (step 3-7) splits this list in three. Fields the iced shell itself acts on carry no chip. Fields that remain inert carry a muted "Not active yet" chip ("아직 적용 안 됨") next to the row label, driven by the single const list `INERT_FIELDS` in `apps/draction-native/src/views/settings/mod.rs`.
 
-- [ ] `launch_at_login` — stored, no code reads it.
-- [ ] `show_draky_on_launch` — stored, no code reads it.
-- [ ] `run_minimized` — stored, no code reads it.
-- [ ] `theme` — stored, only validated in `draction-api/src/handlers/settings.rs` (must be "system", "light", or "dark"), no runtime effect.
-- [ ] `accent_color` — stored, no code reads it.
-- [ ] `reduce_motion` — stored, no code reads it.
-- [ ] `language` — stored, no code reads it.
-- [ ] `date_format` — stored, no code reads it.
-- [ ] `inbox_location` — stored, no code reads it (the ingest path is hardcoded to `{base_dir}/Inbox` in `crates/draction-app-core/src/lib.rs` line 191).
-- [ ] `conflict_resolution` — stored, validated in API handler, no ingest code reads it.
-- [ ] `delete_source_after_ingest` — stored, no ingest code reads it (ingest always copies, `copy = true` hardcoded at `crates/draction-app-core/src/lib.rs` line 277).
-- [ ] `date_subfolders` — stored, no ingest code reads it.
-- [ ] `inbox_size_limit_gb` — stored, validated in API handler, no runtime enforcement.
-- [ ] `auto_archive_days` — stored, no code reads it.
-- [ ] `undo_window_seconds` — stored, validated in API handler, but `crates/draction-inbox/src/undo.rs` hardcodes `UNDO_TTL_SECS = 10`.
-- [ ] `undo_history_depth` — stored, validated in API handler, but `crates/draction-inbox/src/undo.rs` hardcodes `MAX_UNDO_ENTRIES = 5`.
-- [ ] `match_policy` — stored, validated in API handler, no engine code reads it (engine always uses `match_first_rule`).
-- [ ] `concurrency` — stored, validated in API handler, no engine code reads it (ingest uses a hardcoded semaphore of 4 at `crates/draction-app-core/src/lib.rs` line 209).
-- [ ] `unmatched_files_policy` — stored, no code reads it.
-- [ ] `node_failure_policy` — stored, no engine code reads it.
-- [ ] `auto_retry` — stored, no code reads it.
-- [ ] `keep_partial_artifacts` — stored, no engine code reads it.
-- [ ] `toast_on_success` — stored, no code reads it.
-- [ ] `toast_on_failure` — stored, no code reads it.
-- [ ] `notification_sound` — stored, no code reads it.
-- [ ] `draky_size` — stored, no overlay code reads it (overlay sprite size is hardcoded 220×240px).
-- [ ] `draky_personality` — stored, no code reads it.
-- [ ] `draky_always_on_top` — stored, no code reads it (overlay window alwaysOnTop is set in tauri.conf.json, not dynamic).
-- [ ] `draky_overlay_visible` — stored, the Tauri app reads it to call `set_overlay_visible`, but the iced app has no overlay window concept.
-- [ ] `draky_snap_to_corner` — stored, no code reads it.
-- [ ] `draky_burp_on_success` — stored, no code reads it.
-- [ ] `draky_idle_behaviors` — stored, no code reads it.
-- [ ] `draky_file_type_munch` — stored, no code reads it.
-- [ ] `openclaw_paired` — stored, no code reads it.
-- [ ] `openclaw_device_id` — stored, no code reads it.
-- [ ] `pairing_code` — stored, no code reads it.
-- [ ] `api_bind_address` — stored, no code reads it (API server binds hardcoded in `draction-api`).
-- [ ] `openclaw_auto_suggest_rules` — stored, no code reads it.
-- [ ] `openclaw_send_file_metadata` — stored, no code reads it.
-- [ ] `allowed_path_scopes` — stored, no engine code reads it (no path scope enforcement exists).
-- [ ] `dangerous_nodes_enabled` — stored, no engine code reads it.
-- [ ] `allowed_dangerous_nodes` — stored, no engine code reads it.
-- [ ] `require_confirmation_for` — stored, no code reads it.
-- [ ] `db_path` — stored, no code reads it (DB path is hardcoded to `{base_dir}/draction.db` at `crates/draction-app-core/src/lib.rs` line 104).
-- [ ] `rules_path` — stored, no code reads it (rules path is hardcoded to `{base_dir}/rules.json` at `crates/draction-app-core/src/lib.rs` line 539).
-- [ ] `workflows_path` — stored, no code reads it (workflows path is hardcoded to `{base_dir}/workflows.json` at `crates/draction-app-core/src/lib.rs` line 543).
-- [ ] `log_level` — stored, validated in API handler, no code reads it (tracing is initialized from `RUST_LOG` env var, not from settings).
-- [ ] `log_retention_days` — stored, no code reads it.
-- [ ] `api_port` — stored, no code reads it (API server starts at hardcoded port 9400 at `crates/draction-app-core/src/lib.rs` line 124; the actual port is returned as `runtime.api_port`).
-- [ ] `max_file_size_mb` — **this one IS read**: `crates/draction-app-core/src/lib.rs` line 234 reads `settings.max_file_size_mb` to enforce the file size limit during ingest. This is the only settings field with real backend effect.
+### Acted on by the iced app (no chip)
+
+The iced shell reads these directly (step 3-6), even though `crates/` still does not:
+
+- [ ] `theme` — the shell resolves system/dark/light and repaints.
+- [ ] `accent_color` — the shell rebuilds its design tokens on change.
+- [ ] `language` — the shell switches its i18n table.
+- [ ] `date_format` — the shell formats run timestamps with it.
+- [ ] `undo_window_seconds` — `DractionRuntime::apply_undo_limits` pushes it to the undo stack at load and on every change (`crates/draction-inbox/src/undo.rs` still hardcodes the defaults 10s / 5 entries).
+- [ ] `undo_history_depth` — same.
+- [ ] `log_level` — the shell reloads its tracing filter (validated in the API handler; `RUST_LOG` remains the initial filter).
+
+### Stored but inert in the iced app ("Not active yet" chip)
+
+Every row editing one of these carries the chip; `INERT_FIELDS` is the single source of truth:
+
+- [ ] `launch_at_login`, `show_draky_on_launch`, `run_minimized` — General/Startup; no code reads them.
+- [ ] `reduce_motion` — the iced shell has no animated surface yet (no Lottie, no transitions).
+- [ ] `inbox_location` — ingest path is hardcoded to `{base_dir}/Inbox` in `crates/draction-app-core/src/lib.rs`.
+- [ ] `delete_source_after_ingest` — ingest always copies (`copy = true` hardcoded).
+- [ ] `conflict_resolution` — validated in the API handler; no ingest code reads it.
+- [ ] `date_subfolders` — no ingest code reads it.
+- [ ] `inbox_size_limit_gb` — validated in the API handler; no runtime enforcement.
+- [ ] `auto_archive_days` — no code reads it.
+- [ ] `match_policy` — the engine always uses `match_first_rule`.
+- [ ] `concurrency` — ingest uses a hardcoded semaphore of 4.
+- [ ] `unmatched_files_policy`, `node_failure_policy`, `auto_retry`, `keep_partial_artifacts` — no engine code reads them.
+- [ ] `toast_on_success`, `toast_on_failure`, `notification_sound` — the shell toasts unconditionally and plays no sound.
+- [ ] `draky_overlay_visible`, `draky_always_on_top`, `draky_snap_to_corner`, `draky_size`, `draky_personality`, `draky_burp_on_success`, `draky_idle_behaviors`, `draky_file_type_munch` — the iced app has no overlay window (the Tauri app reads `draky_overlay_visible` for `set_overlay_visible`).
+- [ ] `api_bind_address` — the API server binds hardcoded in `draction-api`.
+- [ ] `openclaw_auto_suggest_rules`, `openclaw_send_file_metadata` — no code reads them.
+- [ ] `allowed_path_scopes`, `allowed_dangerous_nodes`, `require_confirmation_for` — no scope or confirmation enforcement exists (`dangerous_nodes_enabled` follows the node list and is equally inert).
+- [ ] `log_retention_days` — logs are not persisted per the setting.
+
+### No chip, by design
+
+- [ ] `openclaw_paired`, `openclaw_device_id` — status data, not a control; the status chip already says "Not connected".
+- [ ] `pairing_code` — the pairing input has no row label; the disabled "Approve incoming" button and the "Pairing is not available yet" hint already tell the truth.
+- [ ] `db_path`, `rules_path`, `workflows_path`, `api_port` — read-only displays of the real runtime paths and port (the values are hardcoded in `crates/draction-app-core/src/lib.rs`; the UI shows what the runtime actually uses), not editable settings.
+- [ ] `max_file_size_mb` — **this one IS read**: `crates/draction-app-core/src/lib.rs` reads `settings.max_file_size_mb` to enforce the file size limit during ingest. This is the only settings field with real backend effect; the iced UI has no control for it.
 
 ---
 

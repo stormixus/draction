@@ -5,11 +5,11 @@ use iced::widget::{
 };
 use iced::{Alignment, Fill, Padding};
 
-use crate::app::App;
+use crate::app::{App, ConfirmAction, Message};
 use crate::i18n::tr;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::views;
-use crate::widgets::{El, nav_item, status_dot};
+use crate::widgets::{El, buttons, dialog::Dialog, nav_item, status_dot};
 use crate::widgets::nav_item::Pane;
 
 /// Render the whole window for `state`.
@@ -45,10 +45,79 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                     locale,
                 },
             ),
-            settings_pane => settings_placeholder(tokens, locale, settings_pane),
+            Pane::General => match state.settings.as_ref() {
+                Some(settings) => views::settings::general::view(
+                    tokens,
+                    views::settings::general::GeneralView { settings, locale },
+                ),
+                // Unreachable in practice: the shell only renders once the
+                // settings have loaded.
+                None => settings_placeholder(tokens, locale, Pane::General),
+            },
+            Pane::Inbox => match state.settings.as_ref() {
+                Some(settings) => views::settings::inbox::view(
+                    tokens,
+                    views::settings::inbox::InboxView { settings, locale },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::Inbox),
+            },
+            Pane::RulesBehavior => match state.settings.as_ref() {
+                Some(settings) => views::settings::rules_behavior::view(
+                    tokens,
+                    views::settings::rules_behavior::RulesBehaviorView { settings, locale },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::RulesBehavior),
+            },
+            Pane::Draky => match state.settings.as_ref() {
+                Some(settings) => views::settings::draky::view(
+                    tokens,
+                    views::settings::draky::DrakyView { settings, locale },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::Draky),
+            },
+            Pane::Safety => match state.settings.as_ref() {
+                Some(settings) => views::settings::safety::view(
+                    tokens,
+                    views::settings::safety::SafetyView {
+                        settings,
+                        locale,
+                        scope_draft: &state.scope_draft,
+                    },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::Safety),
+            },
+            Pane::Connections => match state.settings.as_ref() {
+                Some(settings) => views::settings::connections::view(
+                    tokens,
+                    views::settings::connections::ConnectionsView {
+                        settings,
+                        locale,
+                        api_port: state
+                            .runtime
+                            .as_ref()
+                            .map(|r| r.api_port)
+                            .unwrap_or(settings.api_port),
+                        token: state.token.as_deref(),
+                    },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::Connections),
+            },
+            Pane::Advanced => match state.settings.as_ref() {
+                Some(settings) => views::settings::advanced::view(
+                    tokens,
+                    views::settings::advanced::AdvancedView { settings, locale },
+                ),
+                None => settings_placeholder(tokens, locale, Pane::Advanced),
+            },
+            Pane::About => views::settings::about::view(
+                tokens,
+                views::settings::about::AboutView { locale },
+            ),
         };
 
-        let content = column![sidebar(state, tokens), body_column(tokens, body)]
+        // Sidebar on the left, body on the right: a `column` here would stack
+        // them and split the window height between the two.
+        let content = row![sidebar(state, tokens), body_column(tokens, body)]
             .spacing(0.0)
             .width(Fill)
             .height(Fill);
@@ -62,12 +131,23 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                 .retrying
                 .as_deref()
                 .is_some_and(|id| id == run.summary.id);
+            let date_format = state
+                .settings
+                .as_ref()
+                .map(|s| s.date_format.as_str())
+                .unwrap_or("YYYY-MM-DD");
             layers.push(views::run_detail::view(
                 tokens,
                 run,
                 locale,
                 retrying,
+                date_format,
             ));
+        }
+
+        // The confirm dialog sits above the panes and below the toasts.
+        if let Some(action) = state.confirm {
+            layers.push(confirm_dialog(tokens, locale, action));
         }
 
         if let Some(toasts) = crate::widgets::toast::toast_stack(tokens, &state.toasts) {
@@ -141,15 +221,22 @@ fn sidebar<'a>(state: &App, tokens: &'a Tokens) -> El<'a> {
         left: radii::SM,
     });
 
-    let inner = column![
-        brand_block,
+    // The nav list scrolls when the window is too short for all ten rows; the
+    // brand and the API row stay pinned so the status is always visible.
+    let nav = column![
         dashboard,
         // `my-2 border-b border-border` between the dashboard and settings groups.
         container(crate::widgets::divider(tokens))
             .padding(Padding::default().vertical(radii::SM))
             .width(Fill),
         settings,
-        Space::new().width(Fill).height(Fill),
+    ]
+    .spacing(0.0)
+    .width(Fill);
+
+    let inner = column![
+        brand_block,
+        scrollable(nav).height(Fill),
         api_block,
     ]
     .spacing(0.0)
@@ -282,4 +369,114 @@ fn settings_placeholder<'a>(
     )
     .width(Fill)
     .into()
+}
+
+/// The confirm dialog for a destructive Advanced-pane action.
+///
+/// The React app uses `window.confirm`; the default button here is Cancel —
+/// the backdrop and the close button cancel too, through `CloseDialog`.
+fn confirm_dialog<'a>(
+    tokens: &'a Tokens,
+    locale: crate::i18n::Locale,
+    action: ConfirmAction,
+) -> El<'a> {
+    let (question, confirm_label) = match action {
+        ConfirmAction::ClearDatabase => (
+            tr(locale, "Clear all events, runs and undo history?"),
+            tr(locale, "Clear…"),
+        ),
+        ConfirmAction::EraseRuntime => (
+            tr(
+                locale,
+                "Erase settings, rules, workflows and runtime folders? This cannot be undone.",
+            ),
+            tr(locale, "Erase…"),
+        ),
+    };
+
+    let buttons = row![
+        buttons::button_widget(
+            tokens,
+            tr(locale, "Cancel"),
+            buttons::Variant::Ghost,
+            Some(Message::ConfirmCancel),
+        ),
+        Space::new().width(Fill),
+        buttons::button_widget(
+            tokens,
+            confirm_label,
+            buttons::Variant::Danger,
+            Some(Message::ConfirmProceed),
+        ),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    Dialog::new(tokens, question)
+        .push(buttons.into())
+        .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use draction_domain::settings::Settings;
+
+    use super::*;
+    use crate::app::App;
+    use crate::i18n::Locale;
+
+    /// A shell state with settings loaded and the given pane selected.
+    fn shell_state(pane: Pane, lang: &str) -> App {
+        let mut state = App {
+            pane,
+            settings: Some(Settings {
+                language: lang.to_string(),
+                ..Settings::default()
+            }),
+            ..App::default()
+        };
+        state.refresh_tokens();
+        state
+    }
+
+    /// Every pane of the shell builds its widget tree in both locales.
+    ///
+    /// Building an `Element` needs no renderer, so this catches view-time
+    /// panics in the shell assembly (sidebar, body, overlays) without booting
+    /// iced.
+    #[test]
+    fn the_shell_builds_for_every_pane_in_both_locales() {
+        for (lang, locale) in [("en", Locale::En), ("ko", Locale::Ko)] {
+            for pane in [
+                Pane::Runs,
+                Pane::Rules,
+                Pane::General,
+                Pane::Inbox,
+                Pane::RulesBehavior,
+                Pane::Draky,
+                Pane::Connections,
+                Pane::Safety,
+                Pane::Advanced,
+                Pane::About,
+            ] {
+                let state = shell_state(pane, lang);
+                assert_eq!(state.locale(), locale);
+                let _: El = super::view(&state, state.tokens());
+            }
+        }
+    }
+
+    /// The two pre-settings states build too: the splash and the boot error.
+    #[test]
+    fn the_shell_builds_before_settings_and_on_boot_error() {
+        let state = App::default();
+        let _: El = super::view(&state, state.tokens());
+
+        let state = App {
+            boot_error: Some("boom".to_string()),
+            ..App::default()
+        };
+        let _: El = super::view(&state, state.tokens());
+    }
 }

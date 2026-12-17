@@ -116,10 +116,12 @@ pub fn nav_item<'a>(tokens: &'a Tokens, pane: Pane, active: Pane, locale: crate:
         ));
     }
 
+    // React `NavItem`: active rows get `bg-surface-2`, inactive rows stay
+    // transparent until hover (`bg-transparent ... hover:text-text`).
     let background = if is_active {
-        tokens.palette.surface_2
+        Some(iced::Background::Color(tokens.palette.surface_2))
     } else {
-        tokens.palette.bg
+        None
     };
     let text_color = if is_active {
         tokens.palette.text
@@ -135,9 +137,15 @@ pub fn nav_item<'a>(tokens: &'a Tokens, pane: Pane, active: Pane, locale: crate:
             bottom: 7.0,
             left: spacing::SM,
         })
-        .style(move |_, _| iced::widget::button::Style {
-            background: Some(iced::Background::Color(background)),
-            text_color,
+        .style(move |_, status| iced::widget::button::Style {
+            background,
+            text_color: if !is_active
+                && matches!(status, iced::widget::button::Status::Hovered)
+            {
+                tokens.palette.text
+            } else {
+                text_color
+            },
             border: Border {
                 radius: radii::MD.into(),
                 ..Border::default()
@@ -170,7 +178,10 @@ pub fn brand<'a>(tokens: &'a Tokens, api_port: u16) -> El<'a> {
         text("Draction")
             .size(type_scale::MD)
             .color(tokens.palette.text),
-        text(format!("v0.1.4 · {api_port}"))
+        text(format!(
+            "v{} · {api_port}",
+            env!("CARGO_PKG_VERSION")
+        ))
             .size(type_scale::MICRO)
             .font(crate::theme::mono_font())
             .color(tokens.palette.text_subtle),
