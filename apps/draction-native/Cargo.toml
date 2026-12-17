@@ -21,9 +21,10 @@ serde_json.workspace = true
 futures.workspace = true
 # The event bus hands out a `tokio::sync::broadcast::Receiver`.
 tokio.workspace = true
-# `canvas` draws the round status dots and API indicator; `tokio` runs the
-# runtime bootstrap and ingest tasks on the iced executor.
-iced = { version = "0.14", features = ["tokio", "canvas"] }
+# `canvas` draws the round status dots and API indicator; `svg` renders the
+# sidebar nav icons ported from the React app; `tokio` runs the runtime
+# bootstrap and ingest tasks on the iced executor.
+iced = { version = "0.14", features = ["tokio", "canvas", "svg"] }
 # Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
 png = "0.17"
 

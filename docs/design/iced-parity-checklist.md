@@ -126,7 +126,7 @@ Pane header: title "Inbox", subtitle "Where dropped files land before workflows 
 ### Section: Inbox folder
 
 - [ ] Row "Location" — editable Input (mono, width 260) — field `inbox_location` — hint "Files are organized by date inside this folder."
-- [ ] Row "On drop" — segmented toggle (Move / Copy) — field `delete_source_after_ingest` (true = Move, false = Copy) — hint "'Move' takes the original off your desktop. 'Copy' leaves it." — Move pill: `bg-accent text-accent-fg font-semibold` when active; Copy pill: same when active.
+- [ ] Row "On drop" — segmented toggle (Move / Copy) — field `delete_source_after_ingest` (true = Move, false = Copy) — React hint: "'Move' takes the original off your desktop. 'Copy' leaves it." The iced port (4-0) makes the hint dynamic: with Move selected it says "The original is deleted after the copy is verified." (ko: "사본이 검증된 후 원본을 삭제합니다."), because the core ingest deletes the source only after the copy's hash matches. — Move pill: `bg-accent text-accent-fg font-semibold` when active; Copy pill: same when active.
 - [ ] Row "Conflict resolution" — Select — field `conflict_resolution` — options: `"append_timestamp"` → "Append timestamp", `"rename"` → "Rename with counter", `"overwrite"` → "Overwrite", `"skip"` → "Skip" — hint "When a file with the same name already exists."
 - [ ] Row "Date subfolders" — Switch — field `date_subfolders` — hint "Group ingested files into YYYY-MM-DD folders." — last row.
 
@@ -644,9 +644,9 @@ Source: `apps/draction-desktop/src/styles.css`.
 
 ## Existing React controls that have no backend effect
 
-The following settings fields exist in the React UI and are persisted to `settings.json`, but no code in `crates/` reads them to change runtime behavior. They are stored but inert.
+The following settings fields exist in the React UI and are persisted to `settings.json`. Most are stored but inert — no code in `crates/` reads them to change runtime behavior. A few are read by the core ingest (listed below).
 
-The iced port (step 3-7) splits this list in three. Fields the iced shell itself acts on carry no chip. Fields that remain inert carry a muted "Not active yet" chip ("아직 적용 안 됨") next to the row label, driven by the single const list `INERT_FIELDS` in `apps/draction-native/src/views/settings/mod.rs`.
+The iced port (step 3-7, corrected in 4-0) splits this list in three. Fields the iced shell or the core ingest acts on carry no chip. Fields that remain inert carry a muted "Not active yet" chip ("아직 적용 안 됨") next to the row label, driven by the single const list `INERT_FIELDS` in `apps/draction-native/src/views/settings/mod.rs`.
 
 ### Acted on by the iced app (no chip)
 
@@ -660,6 +660,14 @@ The iced shell reads these directly (step 3-6), even though `crates/` still does
 - [ ] `undo_history_depth` — same.
 - [ ] `log_level` — the shell reloads its tracing filter (validated in the API handler; `RUST_LOG` remains the initial filter).
 
+### Acted on by the core ingest (no chip)
+
+`DractionRuntime::ingest_paths` in `crates/draction-app-core/src/lib.rs` reads these, so the iced app shows them without a chip. They were listed as inert until 4-0 corrected the list:
+
+- [ ] `delete_source_after_ingest` — when true, the source is removed only after the inbox copy's sha256 matches the source's (a verified move).
+- [ ] `conflict_resolution` — `Conflict::parse` picks the destination naming (append timestamp / rename / overwrite / skip).
+- [ ] `date_subfolders` — `draction_inbox::ingest::resolve_inbox_dir` appends a `YYYY-MM-DD` subfolder when true.
+
 ### Stored but inert in the iced app ("Not active yet" chip)
 
 Every row editing one of these carries the chip; `INERT_FIELDS` is the single source of truth:
@@ -667,9 +675,6 @@ Every row editing one of these carries the chip; `INERT_FIELDS` is the single so
 - [ ] `launch_at_login`, `show_draky_on_launch`, `run_minimized` — General/Startup; no code reads them.
 - [ ] `reduce_motion` — the iced shell has no animated surface yet (no Lottie, no transitions).
 - [ ] `inbox_location` — ingest path is hardcoded to `{base_dir}/Inbox` in `crates/draction-app-core/src/lib.rs`.
-- [ ] `delete_source_after_ingest` — ingest always copies (`copy = true` hardcoded).
-- [ ] `conflict_resolution` — validated in the API handler; no ingest code reads it.
-- [ ] `date_subfolders` — no ingest code reads it.
 - [ ] `inbox_size_limit_gb` — validated in the API handler; no runtime enforcement.
 - [ ] `auto_archive_days` — no code reads it.
 - [ ] `match_policy` — the engine always uses `match_first_rule`.
@@ -687,7 +692,7 @@ Every row editing one of these carries the chip; `INERT_FIELDS` is the single so
 - [ ] `openclaw_paired`, `openclaw_device_id` — status data, not a control; the status chip already says "Not connected".
 - [ ] `pairing_code` — the pairing input has no row label; the disabled "Approve incoming" button and the "Pairing is not available yet" hint already tell the truth.
 - [ ] `db_path`, `rules_path`, `workflows_path`, `api_port` — read-only displays of the real runtime paths and port (the values are hardcoded in `crates/draction-app-core/src/lib.rs`; the UI shows what the runtime actually uses), not editable settings.
-- [ ] `max_file_size_mb` — **this one IS read**: `crates/draction-app-core/src/lib.rs` reads `settings.max_file_size_mb` to enforce the file size limit during ingest. This is the only settings field with real backend effect; the iced UI has no control for it.
+- [ ] `max_file_size_mb` — **this one IS read**: `crates/draction-app-core/src/lib.rs` reads `settings.max_file_size_mb` to enforce the file size limit during ingest; the iced UI has no control for it.
 
 ---
 

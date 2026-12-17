@@ -8,8 +8,10 @@
 pub mod buttons;
 pub mod card;
 pub mod dialog;
+pub mod icons;
 pub mod nav_item;
 pub mod pill;
+pub mod scroll;
 pub mod settings;
 pub mod status_dot;
 pub mod switch;
@@ -27,8 +29,16 @@ pub type El<'a> = Element<'a, Message>;
 ///
 /// The React app uses `rounded-full` on 8px status dots and 6px API dots; iced
 /// has no circle container, so a tiny canvas program is the honest equivalent.
+///
+/// The canvas is sized to the dot's diameter: an unsized canvas defaults to
+/// 100x100, which would draw the dot in the middle of an invisible 100px box
+/// and squeeze whatever sits next to it.
 pub fn circle<'a>(radius: f32, color: iced::Color) -> El<'a> {
-    iced::widget::canvas(Dot { radius, color }).into()
+    let diameter = radius * 2.0;
+    iced::widget::canvas(Dot { radius, color })
+        .width(diameter)
+        .height(diameter)
+        .into()
 }
 
 /// The canvas program behind [`circle`].

@@ -26,21 +26,21 @@ use crate::widgets::{El, pill, settings, switch};
 /// Fields with a real effect are deliberately absent: `theme`, `accent_color`,
 /// `language` and `date_format` (General), `undo_window_seconds` and
 /// `undo_history_depth` (Inbox) and `log_level` (Advanced) all change the
-/// running app (step 3-6). `max_file_size_mb` is read by ingest but has no
-/// iced control. `openclaw_paired` and `pairing_code` have no row of their
-/// own: the status chip and the disabled pairing button with its
-/// "Pairing is not available yet" hint already tell the truth.
+/// running app (step 3-6). `delete_source_after_ingest`, `conflict_resolution`
+/// and `date_subfolders` are applied by the core ingest
+/// (`crates/draction-app-core/src/lib.rs`). `max_file_size_mb` is read by
+/// ingest but has no iced control. `openclaw_paired` and `pairing_code` have
+/// no row of their own: the status chip and the disabled pairing button with
+/// its "Pairing is not available yet" hint already tell the truth.
 pub const INERT_FIELDS: &[&str] = &[
     // General — Startup, and Reduce motion (no animated surface yet).
     "launch_at_login",
     "show_draky_on_launch",
     "run_minimized",
     "reduce_motion",
-    // Inbox — everything except the undo limits.
+    // Inbox — everything except the undo limits and the three fields the
+    // core ingest applies.
     "inbox_location",
-    "delete_source_after_ingest",
-    "conflict_resolution",
-    "date_subfolders",
     "inbox_size_limit_gb",
     "auto_archive_days",
     // Rules behavior — the engine ignores all of it.
@@ -294,6 +294,21 @@ mod tests {
                     scope_draft: DEFAULT_SCOPE_DRAFT,
                 },
             );
+        }
+    }
+
+    /// The three Inbox fields the core ingest applies must not carry the
+    /// "Not active yet" chip: `ingest` reads `conflict_resolution` and
+    /// `date_subfolders`, and `delete_source_after_ingest` turns the ingest
+    /// into a verified move (`crates/draction-app-core/src/lib.rs`).
+    #[test]
+    fn the_ingest_fields_are_not_inert() {
+        for field in [
+            "delete_source_after_ingest",
+            "conflict_resolution",
+            "date_subfolders",
+        ] {
+            assert!(!is_inert(field), "{field} is applied by the core ingest");
         }
     }
 

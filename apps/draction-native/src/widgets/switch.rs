@@ -41,8 +41,10 @@ pub fn tinted<'a>(
     on_toggle: Option<Message>,
     color: iced::Color,
 ) -> El<'a> {
-    let track_color = if enabled { color } else { tokens.palette.surface_2 };
-    let border_color = if enabled { color } else { tokens.palette.border };
+    // The OFF track uses `border_strong`: `surface_2` is nearly invisible
+    // against the light theme's card background.
+    let track_color = if enabled { color } else { tokens.palette.border_strong };
+    let border_color = if enabled { color } else { tokens.palette.border_strong };
 
     // The thumb sits at one end of the track or the other.
     let thumb = container(Space::new().width(THUMB).height(THUMB))

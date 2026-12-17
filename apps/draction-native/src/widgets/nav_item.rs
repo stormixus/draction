@@ -95,14 +95,15 @@ pub fn nav_item<'a>(tokens: &'a Tokens, pane: Pane, active: Pane, locale: crate:
         tokens.palette.text_subtle
     };
 
-    // 18x18 icon slot. The React app draws SVG glyphs; iced has no icon set, so
-    // a filled marker of the same size sits in the same place.
-    let icon = crate::widgets::circle(6.0, icon_color);
+    // The 18x18 icon slot holds the 16x16 SVG glyph ported from the React
+    // `icons.tsx`, centered in the slot as the React `NavItem` does.
+    let icon = crate::widgets::icons::for_pane(pane, icon_color);
 
     let mut content = row![
         container(icon)
             .width(18)
             .height(18)
+            .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center),
         text(crate::i18n::tr(locale, pane.label())).size(type_scale::MD),
     ]

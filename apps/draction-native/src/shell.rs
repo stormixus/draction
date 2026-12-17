@@ -1,15 +1,13 @@
 //! The main window shell: sidebar, body, drop highlight, modal and toasts.
 
-use iced::widget::{
-    Column, Space, column, container, mouse_area, row, scrollable, stack, text,
-};
+use iced::widget::{Column, Space, column, container, mouse_area, row, stack, text};
 use iced::{Alignment, Fill, Padding};
 
 use crate::app::{App, ConfirmAction, Message};
 use crate::i18n::tr;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::views;
-use crate::widgets::{El, buttons, dialog::Dialog, nav_item, status_dot};
+use crate::widgets::{El, buttons, dialog::Dialog, nav_item, scroll, status_dot};
 use crate::widgets::nav_item::Pane;
 
 /// Render the whole window for `state`.
@@ -187,38 +185,44 @@ fn sidebar<'a>(state: &App, tokens: &'a Tokens) -> El<'a> {
         tr(locale, "Disconnected")
     };
 
+    // The React API row: `flex items-center gap-1.5 px-2.5 pt-2 text-[11px]`.
+    // The text never wraps, so the dot stays on the text's midline instead of
+    // floating in the middle of a wrapped block.
     let api_row = row![
         status_dot::api_dot(tokens, state.runtime.is_some()),
         text(api_label)
             .size(type_scale::XS)
-            .color(tokens.palette.text_subtle),
+            .color(tokens.palette.text_subtle)
+            .wrapping(iced::widget::text::Wrapping::None),
     ]
     .spacing(radii::SM)
     .align_y(Alignment::Center);
 
-    let brand_block = container(nav_item::brand(tokens, api_port(state)))
-        .padding(Padding {
-            top: radii::XS,
-            right: 0.0,
-            bottom: radii::MD,
-            left: 0.0,
-        })
-        .width(Fill)
-        .style(move |_| iced::widget::container::Style {
-            // The border reads as a separator under the brand block.
-            border: iced::Border {
-                color: tokens.palette.border,
-                width: 1.0,
-                ..iced::Border::default()
-            },
-            ..iced::widget::container::Style::default()
-        });
+    // The React brand block: `mb-2.5 ... border-b border-border pb-3.5 pt-1`.
+    // No outlined box — only the bottom divider, with 10px before the first
+    // nav item.
+    let brand_block = column![
+        container(nav_item::brand(tokens, api_port(state)))
+            .padding(Padding {
+                top: radii::XS,
+                right: 0.0,
+                bottom: 14.0,
+                left: 0.0,
+            })
+            .width(Fill),
+        container(crate::widgets::divider(tokens)).width(Fill),
+    ]
+    .spacing(0.0)
+    .width(Fill)
+    .padding(Padding::default().bottom(10.0));
 
+    // The left padding matches the nav buttons' so the dot lines up with the
+    // nav icon slots, as in the React sidebar.
     let api_block = container(api_row).padding(Padding {
         top: radii::SM,
         right: radii::SM,
         bottom: 0.0,
-        left: radii::SM,
+        left: spacing::SM,
     });
 
     // The nav list scrolls when the window is too short for all ten rows; the
@@ -236,7 +240,7 @@ fn sidebar<'a>(state: &App, tokens: &'a Tokens) -> El<'a> {
 
     let inner = column![
         brand_block,
-        scrollable(nav).height(Fill),
+        scroll::scrollable(tokens, nav).height(Fill),
         api_block,
     ]
     .spacing(0.0)
@@ -272,9 +276,11 @@ fn api_port(state: &App) -> u16 {
 
 /// The main body area: `flex-1 overflow-auto p-6`.
 fn body_column<'a>(tokens: &'a Tokens, body: El<'a>) -> El<'a> {
-    container(scrollable(container(body).padding(spacing::XL)).width(Fill))
-        .width(Fill)
-        .height(Fill)
+    container(
+        scroll::scrollable(tokens, container(body).padding(spacing::XL)).width(Fill),
+    )
+    .width(Fill)
+    .height(Fill)
         .style(move |_| iced::widget::container::Style {
             background: Some(iced::Background::Color(tokens.palette.bg)),
             ..iced::widget::container::Style::default()

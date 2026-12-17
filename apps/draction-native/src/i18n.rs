@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 246] = [
+const KO: [(&str, &str); 259] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -426,6 +426,25 @@ const KO: [(&str, &str); 246] = [
         "이 빌드에는 업데이트 채널이 없습니다.",
     ),
     ("Not active yet", "아직 적용 안 됨"),
+    // Option labels the React table leaves in English: its `trOptions` only
+    // knows the bare words "days", "seconds", "minutes" and "events", so
+    // "7 days" and friends fall through. The iced app translates them.
+    ("7 days", "7일"),
+    ("14 days", "14일"),
+    ("30 days", "30일"),
+    ("90 days", "90일"),
+    ("10 seconds", "10초"),
+    ("30 seconds", "30초"),
+    ("60 seconds", "60초"),
+    ("2 minutes", "2분"),
+    ("3 events", "3건"),
+    ("5 events", "5건"),
+    ("10 events", "10건"),
+    ("25 events", "25건"),
+    (
+        "The original is deleted after the copy is verified.",
+        "사본이 검증된 후 원본을 삭제합니다.",
+    ),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -687,9 +706,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 21 iced-only additions.
+        // 225 entries in index.ts, plus the 34 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 21);
+        assert_eq!(KO.len(), TS_TABLE.len() + 34);
     }
 
     #[test]
@@ -727,6 +746,19 @@ mod tests {
             "Pairing is not available yet",
             "This build has no update channel.",
             "Not active yet",
+            "7 days",
+            "14 days",
+            "30 days",
+            "90 days",
+            "10 seconds",
+            "30 seconds",
+            "60 seconds",
+            "2 minutes",
+            "3 events",
+            "5 events",
+            "10 events",
+            "25 events",
+            "The original is deleted after the copy is verified.",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),

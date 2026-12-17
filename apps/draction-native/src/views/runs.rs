@@ -1,14 +1,14 @@
 //! The Runs pane — ported from `components/RunsPanel.tsx`.
 
 use draction_app_core::RunDetail;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Fill, Padding};
 
 use crate::app::{Message, RunsFilter};
 use crate::format::{file_name, relative_time};
 use crate::i18n::{Locale, tr};
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::{El, buttons, card, pill, status_dot};
+use crate::widgets::{El, buttons, card, pill, scroll, status_dot};
 use crate::widgets::pill::RunStatus;
 
 /// The four filter pills, in sidebar order.
@@ -89,7 +89,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
     // own the strings they render.
     let _ = &filtered;
 
-    let rows = container(scrollable(body).width(Fill)).width(Fill);
+    let rows = container(scroll::scrollable(tokens, body).width(Fill)).width(Fill);
 
     column![filter_row(tokens, state, state.runs), rows]
         .spacing(spacing::MD)

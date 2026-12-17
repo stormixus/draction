@@ -1,13 +1,13 @@
 //! The Rules pane — ported from `components/RulesPanel.tsx`.
 
 use draction_app_core::RuleSummary;
-use iced::widget::{column, container, row, scrollable, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Fill};
 
 use crate::app::{Message, RuleToggle};
 use crate::i18n::{Locale, tr};
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::{El, card, switch};
+use crate::widgets::{El, card, scroll, switch};
 
 /// The display state of the rules pane.
 ///
@@ -58,7 +58,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesView<'a>) -> El<'a> {
         }
     }
 
-    container(scrollable(body).width(Fill)).width(Fill).into()
+    container(scroll::scrollable(tokens, body).width(Fill)).width(Fill).into()
 }
 
 /// One rule row: name, id, and the enable switch.

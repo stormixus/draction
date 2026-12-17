@@ -92,10 +92,17 @@ pub fn view<'a>(tokens: &'a Tokens, state: InboxView<'a>) -> El<'a> {
                     "delete_source_after_ingest",
                     "On drop",
                 ),
-                Some(tr(
-                    locale,
-                    "'Move' takes the original off your desktop. 'Copy' leaves it.",
-                )),
+                // With Move selected the hint must say what the core ingest
+                // actually does: the source goes away only once the inbox
+                // copy hashes identically.
+                Some(if settings.delete_source_after_ingest {
+                    tr(locale, "The original is deleted after the copy is verified.")
+                } else {
+                    tr(
+                        locale,
+                        "'Move' takes the original off your desktop. 'Copy' leaves it.",
+                    )
+                }),
                 false,
                 settings::segmented(
                     tokens,
