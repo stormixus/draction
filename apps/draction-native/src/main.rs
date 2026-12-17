@@ -10,6 +10,12 @@ mod format;
 mod i18n;
 mod keyboard;
 mod logging;
+// The overlay module carries the Draky sprite table and, from step 4-2 on, the
+// overlay window. It is compiled for tests only until then: the binary must not
+// ship an asset table nothing reads, and rustc would flag the unused table as
+// dead code. Step 4-2 drops the gate when the overlay view lands.
+#[cfg(test)]
+mod overlay;
 mod shell;
 mod snapshot;
 mod theme;
