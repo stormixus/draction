@@ -18,6 +18,7 @@ mod shell;
 mod snapshot;
 mod snapshot_sheet;
 mod theme;
+mod tray;
 mod views;
 mod widgets;
 
@@ -84,9 +85,18 @@ fn boot() -> (App, Task<Message>) {
     // The OS theme mode, so `"system"` resolves to light or dark at once.
     let system_theme = iced::system::theme().map(Message::SystemTheme);
 
+    // The tray icon and the macOS app menu need the event loop running on the
+    // main thread, so they wait for this message instead of boot.
+    let desktop_integration = Task::perform(async {}, |_| Message::DesktopIntegration);
+
     (
         App::with_window(window_id),
-        Task::batch([bootstrap, system_theme, opened.discard()]),
+        Task::batch([
+            bootstrap,
+            system_theme,
+            opened.discard(),
+            desktop_integration,
+        ]),
     )
 }
 

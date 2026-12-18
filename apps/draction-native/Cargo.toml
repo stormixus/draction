@@ -29,6 +29,9 @@ tokio.workspace = true
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "image"] }
 # Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
 png = "0.17"
+# The system tray icon and its menu (step 5); its re-exported `menu` module is
+# also the muda used for the macOS app menu, so one version serves both.
+tray-icon = "0.21"
 
 # The overlay window's macOS platform tweaks (no shadow, join all spaces) reach
 # the raw NSWindow through the window handle. The objc2 versions match the ones

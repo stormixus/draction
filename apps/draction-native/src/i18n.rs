@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 259] = [
+const KO: [(&str, &str); 281] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -445,6 +445,29 @@ const KO: [(&str, &str); 259] = [
         "The original is deleted after the copy is verified.",
         "사본이 검증된 후 원본을 삭제합니다.",
     ),
+    // Tray menu and macOS app menu labels (step 5).
+    ("Open Draction", "Draction 열기"),
+    ("Show Draky", "Draky 표시"),
+    ("Hide Draky", "Draky 숨기기"),
+    ("Undo last drop", "마지막 드롭 되돌리기"),
+    ("Settings...", "설정…"),
+    ("Quit", "종료"),
+    ("Edit", "편집"),
+    ("View", "보기"),
+    ("Window", "창"),
+    ("Help", "도움말"),
+    ("Cut", "잘라내기"),
+    ("Paste", "붙여넣기"),
+    ("Select All", "모두 선택"),
+    ("Redo", "다시 실행"),
+    ("Minimize", "최소화"),
+    ("Zoom", "확대"),
+    ("Close Window", "창 닫기"),
+    ("Enter Full Screen", "전체 화면 실행"),
+    ("About Draction", "Draction 정보"),
+    ("Hide Draction", "Draction 숨기기"),
+    ("Hide Others", "다른 항목 숨기기"),
+    ("Services", "서비스"),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -706,9 +729,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 34 iced-only additions.
+        // 225 entries in index.ts, plus the 56 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 34);
+        assert_eq!(KO.len(), TS_TABLE.len() + 56);
     }
 
     #[test]
@@ -757,6 +780,28 @@ mod tests {
             "3 events",
             "5 events",
             "10 events",
+            "Open Draction",
+            "Show Draky",
+            "Hide Draky",
+            "Undo last drop",
+            "Settings...",
+            "Quit",
+            "Edit",
+            "View",
+            "Window",
+            "Help",
+            "Cut",
+            "Paste",
+            "Select All",
+            "Redo",
+            "Minimize",
+            "Zoom",
+            "Close Window",
+            "Enter Full Screen",
+            "About Draction",
+            "Hide Draction",
+            "Hide Others",
+            "Services",
             "25 events",
             "The original is deleted after the copy is verified.",
         ] {

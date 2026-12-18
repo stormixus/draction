@@ -49,6 +49,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
                 runtime.apply_undo_limits(&loaded);
             }
             sync_log_level(state);
+            sync_tray(state);
 
             // Snapshot mode takes over once the settings are in memory: the
             // first shot is applied and the capture sequence starts. After the
@@ -332,6 +333,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::Undo => undo_last(state),
         Message::UndoFinished(Ok(outcome)) => {
             state.undo_event_id = None;
+            sync_tray(state);
             let (title, description) = match outcome {
                 UndoOutcome::Restored(path) => (
                     tr(state, "Undo restored the file"),
@@ -347,6 +349,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         }
         Message::UndoFinished(Err(error)) => {
             state.undo_event_id = None;
+            sync_tray(state);
             state.push_toast(
                 format!("{} {error}", tr(state, "Undo failed:")),
                 None,
@@ -478,6 +481,75 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::SnapshotCapture => crate::snapshot::capture(state),
         Message::SnapshotShot(screenshot) => crate::snapshot::shot(state, &screenshot),
         Message::SnapshotSheetOpened => crate::snapshot::sheet_opened(),
+        Message::DesktopIntegration => {
+            // The tray needs the event loop running on the main thread, which
+            // `update` is; a failure here (no system tray) is not fatal.
+            if state.tray.is_none() {
+                let draky_visible = state
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.draky_overlay_visible);
+                match crate::tray::install(state.locale(), draky_visible, state.undo_available()) {
+                    Ok(tray) => state.tray = Some(tray),
+                    Err(error) => tracing::warn!(%error, "the system tray is unavailable"),
+                }
+            }
+            iced::Task::none()
+        }
+        Message::Tray(action) => tray_action(state, action),
+    }
+}
+
+/// What a tray menu click does.
+fn tray_action(state: &mut App, action: crate::tray::TrayAction) -> iced::Task<Message> {
+    match action {
+        crate::tray::TrayAction::Open => match state.window_id {
+            Some(main) => iced::window::gain_focus(main),
+            None => iced::Task::none(),
+        },
+        crate::tray::TrayAction::ToggleDraky => {
+            let visible = state
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.draky_overlay_visible);
+            setting_changed(state, SettingsField::DrakyOverlayVisible(!visible))
+        }
+        crate::tray::TrayAction::Undo => undo_last(state),
+        crate::tray::TrayAction::Settings => {
+            state.pane = Pane::General;
+            match state.window_id {
+                Some(main) => iced::window::gain_focus(main),
+                None => iced::Task::none(),
+            }
+        }
+    }
+}
+
+/// Refresh the tray menu's state-driven labels and enabled flags.
+fn sync_tray(state: &mut App) {
+    let draky_visible = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.draky_overlay_visible);
+    let undo_enabled = state.undo_available();
+    let locale = state.locale();
+    if let Some(tray) = state.tray.as_mut() {
+        crate::tray::sync(tray, locale, draky_visible, undo_enabled);
+    }
+}
+
+/// Rebuild the tray and app menus after a language change.
+fn rebuild_tray(state: &mut App) {
+    let draky_visible = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.draky_overlay_visible);
+    let undo_enabled = state.undo_available();
+    let locale = state.locale();
+    if let Some(tray) = state.tray.as_mut()
+        && let Err(error) = crate::tray::rebuild(tray, locale, draky_visible, undo_enabled)
+    {
+        tracing::warn!(%error, "the tray menu could not be rebuilt");
     }
 }
 
@@ -527,6 +599,14 @@ fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message>
     if let Some(settings) = &state.settings {
         state.draky_preview.set_config(draky_config(settings));
         state.overlay.set_config(draky_config(settings));
+    }
+
+    // The tray and app menu labels follow the language; the Draky label and
+    // the undo flag follow the state.
+    if matches!(field, SettingsField::Language(_)) {
+        rebuild_tray(state);
+    } else {
+        sync_tray(state);
     }
 
     let overlay_task = match overlay_visible {
@@ -881,6 +961,7 @@ fn settings_saved(
             state.settings_dirty = false;
             // The reverted settings may carry a different log level.
             sync_log_level(state);
+            sync_tray(state);
             state.push_toast(
                 format!("{} {error}", tr(state, "Failed to save settings:")),
                 None,
@@ -1061,6 +1142,8 @@ fn overlay_ingest_finished(
         toast_on_success,
         toast_on_failure,
     );
+    // The undo flag on the tray menu follows the remembered event.
+    sync_tray(state);
     // The matched rule may have created a run; refresh the lists.
     state.refresh()
 }

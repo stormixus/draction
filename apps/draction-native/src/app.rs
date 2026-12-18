@@ -505,6 +505,11 @@ pub enum Message {
     SnapshotShot(iced::window::Screenshot),
     /// Snapshot mode: the contact-sheet window finished opening.
     SnapshotSheetOpened,
+    /// Install the tray icon and the macOS app menu; the boot task sends this
+    /// once the event loop is running, which the tray needs on the main thread.
+    DesktopIntegration,
+    /// A tray menu item was clicked.
+    Tray(crate::tray::TrayAction),
 }
 
 /// The result of an undo, surfaced in the toast.
@@ -639,6 +644,9 @@ pub struct App {
     /// and overlapping ingests do not tear each other's subscription down.
     pub overlay_ingest_generation: Option<u64>,
 
+    /// The system tray icon and menu, installed once the event loop runs.
+    pub tray: Option<crate::tray::Tray>,
+
     /// Last tick instant, used to expire toasts and refresh relative times.
     pub now: DateTime<Utc>,
 
@@ -681,6 +689,7 @@ impl Default for App {
             draky_preview: DrakyPreview::new(Config::default(), DrakyState::Idle),
             overlay: Overlay::new(Config::default()),
             overlay_ingest_generation: None,
+            tray: None,
             now: Utc::now(),
             tokens_value: Tokens::default(),
         }

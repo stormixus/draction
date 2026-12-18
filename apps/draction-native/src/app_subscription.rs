@@ -154,6 +154,10 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
         subs.push(event_bus_subscription(runtime));
     }
 
+    // Tray menu events arrive through the channel the tray module registers;
+    // the key flip (tray installed) spawns the stream that takes it out.
+    subs.push(crate::tray::subscription(state.tray.is_some()));
+
     // Keyboard shortcuts.
     subs.push(crate::keyboard::subscription().map(Message::KeyPressed));
 
