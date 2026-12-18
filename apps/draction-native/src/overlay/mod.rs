@@ -145,6 +145,9 @@ pub struct Overlay {
     pub bubble: Option<String>,
     /// An outcome toast held until the eating minimum passes.
     pending_toast: Option<PendingToast>,
+    /// A confirm-before-run request is pending (step 7-2): the eating loop
+    /// pauses to the normal waiting pose until the user answers.
+    waiting_confirmation: bool,
 }
 
 impl Overlay {
@@ -173,6 +176,30 @@ impl Overlay {
             toast: None,
             bubble: None,
             pending_toast: None,
+            waiting_confirmation: false,
+        }
+    }
+
+    /// A confirm-before-run request is pending (step 7-2): while waiting, the
+    /// eating loop pauses to the normal waiting pose (idle) instead of the
+    /// eating loop. The phase may be unchanged, so the animator is updated
+    /// directly here; [`sync_phase`](Self::sync_phase) keeps it in step once the
+    /// phase does change.
+    pub fn set_waiting_confirmation(&mut self, waiting: bool) {
+        if self.waiting_confirmation == waiting {
+            return;
+        }
+        self.waiting_confirmation = waiting;
+        if self.flow.phase() == Phase::Eating {
+            let now = self.started.elapsed();
+            if waiting {
+                // The waiting pose interrupts the eating loop at once, not
+                // after the chew minimum (force_state bypasses the deferral).
+                self.animator.force_state(State::Idle, now);
+            } else {
+                // Eating resumes; from a non-Eating state set_state is immediate.
+                self.animator.set_state(State::Eating, now);
+            }
         }
     }
 
@@ -223,7 +250,15 @@ impl Overlay {
         self.last_synced_phase = phase;
         let state = match phase {
             Phase::Idle => return,
-            Phase::Eating => State::Eating,
+            // While a confirmation is pending the eating loop pauses to the
+            // normal waiting pose (step 7-2).
+            Phase::Eating => {
+                if self.waiting_confirmation {
+                    State::Idle
+                } else {
+                    State::Eating
+                }
+            }
             Phase::Success => State::Success,
             Phase::Fail => State::Fail,
             Phase::TooBig => State::TooBig,

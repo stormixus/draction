@@ -11,6 +11,8 @@ use draction_app_core::DractionRuntime;
 
 /// The id of the seeded failed run; the `run-detail` shot opens it.
 pub const FAILED_RUN_ID: &str = "run_seed_failed";
+/// The id of the seeded safety-blocked run; the `run-blocked` shot opens it.
+pub const BLOCKED_RUN_ID: &str = "run_seed_blocked";
 
 /// Whether snapshot mode should seed: both `DRACTION_SNAPSHOT_DIR` and
 /// `DRACTION_BASE_DIR` must be set (a temp base dir we are allowed to write to).
@@ -37,9 +39,10 @@ struct SeedRun {
     error: Option<&'static str>,
 }
 
-/// The seeded runs: two completed, one failed with an error, one running. The
-/// failed run carries a long file name so the row's truncation is visible.
-const SEED_RUNS: [SeedRun; 4] = [
+/// The seeded runs: two completed, one failed with an ordinary error, one
+/// safety-blocked, one running. The ordinary failed run carries a long file
+/// name so the row's truncation is visible.
+const SEED_RUNS: [SeedRun; 5] = [
     SeedRun {
         run_id: "run_seed_done_1",
         file_name: "vacation-photo.jpg",
@@ -70,6 +73,20 @@ const SEED_RUNS: [SeedRun; 4] = [
         duration_secs: 2,
         error: Some(
             r#"{"code":"WORKFLOW_ERROR","message":"move failed: destination is not writable","retryable":false}"#,
+        ),
+    },
+    // A safety-blocked run (step 7-2): the `run-blocked` shot opens it, and the
+    // detail shows the localized path-scope reason plus the Safety shortcut.
+    SeedRun {
+        run_id: BLOCKED_RUN_ID,
+        file_name: "installer.sh",
+        rule_id: "rule_txt_to_work",
+        workflow_id: "wf_move_to_work",
+        status: "failed",
+        started_mins_ago: 30,
+        duration_secs: 1,
+        error: Some(
+            r#"{"code":"SAFETY_BLOCKED","kind":"path_scope","subject":"/usr/local/bin","message":"The 'move' node would write to /usr/local/bin, which is outside allowed_path_scopes. Add the destination in Settings > Safety.","retryable":false}"#,
         ),
     },
     SeedRun {
@@ -146,7 +163,9 @@ mod tests {
             .count();
         let failed = SEED_RUNS.iter().filter(|r| r.status == "failed").count();
         let running = SEED_RUNS.iter().filter(|r| r.status == "running").count();
-        assert_eq!((completed, failed, running), (2, 1, 1));
+        // Two completed, two failed (one ordinary, one safety-blocked), one running.
+        assert_eq!((completed, failed, running), (2, 2, 1));
         assert!(SEED_RUNS.iter().any(|r| r.error.is_some()));
+        assert!(SEED_RUNS.iter().any(|r| r.run_id == BLOCKED_RUN_ID));
     }
 }

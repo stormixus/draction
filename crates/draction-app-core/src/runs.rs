@@ -2,6 +2,7 @@ use anyhow::Result;
 use chrono::Utc;
 use draction_domain::ids;
 use draction_domain::rule::{Condition, GroupMode, Rule, ThenAction};
+use draction_domain::settings::Settings;
 use draction_domain::workflow::Workflow;
 use draction_engine::workflow_engine::WorkflowEngine;
 use draction_events::Envelope;
@@ -21,8 +22,9 @@ pub struct RunOutcome {
     pub action: Option<String>,
     /// True when the workflow failed; the run row is `failed`.
     pub failed: bool,
-    /// True when the safety gate blocked the run (path scope or dangerous
-    /// node). Such a run is never auto-retried.
+    /// True when the safety gate blocked the run (path scope, dangerous node,
+    /// or a declined/unavailable confirmation). Such a run is never
+    /// auto-retried.
     pub safety_blocked: bool,
     /// The file's final location after the run, when a node reported one
     /// (a move or rename node). `None` on failure.
@@ -108,6 +110,57 @@ impl DractionRuntime {
         workflow: &Workflow,
         work_dir: &Path,
     ) -> Result<RunOutcome> {
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, false, None)
+            .await
+    }
+
+    /// The automatic retry of a failed run (step 7-2). After an approval, the
+    /// automatic retry of the same run does not ask again; a manual retry
+    /// ([`retry_run_typed`](Self::retry_run_typed)) goes through
+    /// [`execute_run`](Self::execute_run) and does ask. The spawned retry
+    /// holds no ingest permit.
+    pub(crate) async fn execute_run_auto_retry(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        work_dir: &Path,
+    ) -> Result<RunOutcome> {
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, true, None)
+            .await
+    }
+
+    /// [`execute_run`](Self::execute_run) with the file's ingest permit (step
+    /// 7-2): a confirmation wait inside the run releases it so the other files
+    /// of the batch continue. The ingest path is the only caller that has a
+    /// permit; the retry paths pass `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_run_with_permit(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        work_dir: &Path,
+        auto_retry: bool,
+        permit: Option<&crate::IngestPermit>,
+    ) -> Result<RunOutcome> {
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, auto_retry, permit)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_run_inner(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        work_dir: &Path,
+        auto_retry: bool,
+        permit: Option<&crate::IngestPermit>,
+    ) -> Result<RunOutcome> {
         let started_at = Utc::now().to_rfc3339();
 
         self.db.insert_run(
@@ -135,7 +188,7 @@ impl DractionRuntime {
         // state (step 7-1f): a failure between insert_run("running") and the
         // result is recorded as a failed run, never left "running".
         match self
-            .run_workflow(run_id, event_id, rule, workflow, work_dir)
+            .run_workflow(run_id, event_id, rule, workflow, work_dir, auto_retry, permit)
             .await
         {
             Ok(outcome) => Ok(outcome),
@@ -153,6 +206,10 @@ impl DractionRuntime {
     /// The body of [`execute_run`](Self::execute_run) after the run row is
     /// inserted: expand parameters, run the safety gate, execute the workflow.
     /// Any `Err` returned here is turned into a failed run by the caller.
+    ///
+    /// `auto_retry` marks the one-shot automatic retry: after an approval the
+    /// automatic retry of the same run does not ask again (step 7-2).
+    #[allow(clippy::too_many_arguments)]
     async fn run_workflow(
         &self,
         run_id: &str,
@@ -160,6 +217,8 @@ impl DractionRuntime {
         rule: &Rule,
         workflow: &Workflow,
         work_dir: &Path,
+        auto_retry: bool,
+        permit: Option<&crate::IngestPermit>,
     ) -> Result<RunOutcome> {
         let expanded = expand_workflow_params(&self.base_dir, workflow);
 
@@ -178,7 +237,27 @@ impl DractionRuntime {
                     true,
                 );
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // The scope check passed. Now the system-folder confirmation
+                // (step 7-2): a run that writes to, or removes files from, a
+                // system folder needs the user's approval before it runs.
+                if let Some(outcome) = self
+                    .system_folder_confirmation(
+                        run_id,
+                        event_id,
+                        rule,
+                        workflow,
+                        &expanded,
+                        work_dir,
+                        &settings,
+                        auto_retry,
+                        permit,
+                    )
+                    .await?
+                {
+                    return Ok(outcome);
+                }
+            }
             // A node could not state its write targets: fail the run before
             // any node runs (step 7-1e).
             Err(e) => return Err(e),
@@ -253,6 +332,108 @@ impl DractionRuntime {
                     };
                 self.record_failed_run(run_id, event_id, rule, workflow, error_payload, safety_blocked)
             }
+        }
+    }
+
+    /// The system-folder confirmation (step 7-2), run after the step 7-1 scope
+    /// check passed. Returns `Ok(None)` when the run may proceed (no system
+    /// folder, the setting is off, or the confirmation was approved), or
+    /// `Ok(Some(outcome))` when the run was recorded as failed because the
+    /// confirmation was declined or unavailable.
+    #[allow(clippy::too_many_arguments)]
+    async fn system_folder_confirmation(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        expanded: &Workflow,
+        work_dir: &Path,
+        settings: &Settings,
+        auto_retry: bool,
+        permit: Option<&crate::IngestPermit>,
+    ) -> Result<Option<RunOutcome>> {
+        if !settings
+            .require_confirmation_for
+            .iter()
+            .any(|key| key == crate::confirm::SYSTEM_FOLDERS_KEY)
+        {
+            return Ok(None);
+        }
+
+        // The active inbox root is the user's managed folder; a custom
+        // `inbox_location` outside the base dir must not turn every move into
+        // a system-folder confirmation.
+        let inbox_root = crate::ingest::resolve_inbox_root(self, settings).await;
+        let system_paths = crate::confirm::collect_system_paths(
+            expanded,
+            work_dir,
+            &self.home_dir,
+            &self.base_dir,
+            &inbox_root,
+        )?;
+        if system_paths.is_empty() {
+            return Ok(None);
+        }
+
+        // The automatic retry of an approved run does not ask again; a manual
+        // retry does.
+        if auto_retry && self.confirmation_was_approved(event_id, &rule.id, &workflow.id) {
+            return Ok(None);
+        }
+
+        let paths: Vec<String> = system_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        // The wait must not hold the ingest permit, so the other files of the
+        // batch continue while the user decides (step 7-2).
+        if let Some(permit) = permit {
+            permit.release();
+        }
+        let outcome = self
+            .request_confirmation(
+                crate::confirm::ConfirmationKind::SystemFolders,
+                Some(rule.name.clone()),
+                paths.clone(),
+                None,
+            )
+            .await;
+        if let Some(permit) = permit {
+            permit.reacquire().await;
+        }
+
+        match outcome {
+            crate::confirm::ConfirmationOutcome::Approved => {
+                self.mark_confirmation_approved(event_id, &rule.id, &workflow.id);
+                Ok(None)
+            }
+            crate::confirm::ConfirmationOutcome::Declined => Ok(Some(
+                self.record_failed_run(
+                    run_id,
+                    event_id,
+                    rule,
+                    workflow,
+                    crate::confirm::declined_payload(
+                        crate::confirm::CONFIRMATION_DECLINED_CODE,
+                        &paths,
+                    ),
+                    true,
+                )?,
+            )),
+            crate::confirm::ConfirmationOutcome::Unavailable => Ok(Some(
+                self.record_failed_run(
+                    run_id,
+                    event_id,
+                    rule,
+                    workflow,
+                    crate::confirm::declined_payload(
+                        crate::confirm::CONFIRMATION_UNAVAILABLE_CODE,
+                        &paths,
+                    ),
+                    true,
+                )?,
+            )),
         }
     }
 
@@ -478,5 +659,160 @@ mod tests {
             event_file_name_and_path(&without_name),
             (Some("b.md".into()), Some("/i/b.md".into()))
         );
+    }
+
+    // --- step 7-2: the confirmation and the automatic retry ---
+
+    use draction_db::DractionDb;
+    use draction_events::EventBus;
+    use draction_inbox::undo::UndoStack;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, RwLock};
+
+    /// A minimal runtime with an injected home dir and a `system` folder
+    /// (outside home and base) allowed by the scopes, so a move to it passes
+    /// the step 7-1 gate and trips the step 7-2 confirmation.
+    fn confirm_setup() -> (tempfile::TempDir, DractionRuntime, PathBuf, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let base = tmp.path().join("base");
+        let system = tmp.path().join("system");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+
+        let settings = Settings {
+            allowed_path_scopes: vec![system.to_string_lossy().into_owned()],
+            date_subfolders: false,
+            ..Default::default()
+        };
+        std::fs::write(
+            base.join("settings.json"),
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let runtime = DractionRuntime {
+            base_dir: base.clone(),
+            api_port: 0,
+            db: Arc::new(DractionDb::open(&base.join("draction.db")).unwrap()),
+            event_bus: Arc::new(EventBus::new(16)),
+            undo_stack: Arc::new(Mutex::new(UndoStack::new())),
+            auth_token: "t".to_string(),
+            auth_token_cell: Arc::new(RwLock::new("t".to_string())),
+            lock_file: Arc::new(std::fs::File::create(base.join(".lock")).unwrap()),
+            confirmations: Arc::new(Mutex::new(crate::confirm::ConfirmState::default())),
+            home_dir: home,
+        };
+        (tmp, runtime, base, system)
+    }
+
+    fn inbox_file(base: &Path, name: &str) -> PathBuf {
+        let inbox = base.join("Inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let p = inbox.join(name);
+        std::fs::write(&p, b"x").unwrap();
+        p
+    }
+
+    fn move_rule() -> Rule {
+        Rule {
+            id: "rule_m".to_string(),
+            name: "move".to_string(),
+            enabled: true,
+            order_index: 0,
+            when: Condition::Group {
+                mode: GroupMode::All,
+                children: vec![],
+            },
+            then: ThenAction {
+                workflow_id: "wf_m".to_string(),
+            },
+        }
+    }
+
+    fn move_to(dest: &Path) -> Workflow {
+        Workflow {
+            id: "wf_m".to_string(),
+            name: "move".to_string(),
+            nodes: vec![draction_domain::workflow::WorkflowNode {
+                id: "n1".to_string(),
+                node_type: "move".to_string(),
+                params: json!({ "dest": dest.to_string_lossy() }),
+            }],
+            edges: vec![],
+        }
+    }
+
+    /// After an approval the automatic retry of the same run does not ask
+    /// again, but a manual retry does (step 7-2).
+    #[tokio::test]
+    async fn the_auto_retry_skips_the_confirmation_a_manual_retry_asks() {
+        let (_tmp, runtime, base, system) = confirm_setup();
+        runtime.enable_confirmations();
+        let rule = move_rule();
+        let wf = move_to(&system);
+
+        // The first run asks; approve it.
+        let src = inbox_file(&base, "note.txt");
+        let resolver_runtime = runtime.clone();
+        let resolver = tokio::spawn(async move {
+            for _ in 0..50_000 {
+                let pending = resolver_runtime.pending_confirmations();
+                if let Some(first) = pending.first() {
+                    resolver_runtime.resolve_confirmation(&first.id, true);
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the first run must ask for a confirmation");
+        });
+        let outcome = runtime
+            .execute_run("run_1", "evt_1", &rule, &wf, &src)
+            .await
+            .unwrap();
+        resolver.await.unwrap();
+        assert!(!outcome.failed, "the approved run must succeed");
+
+        // The automatic retry (auto_retry=true) of the same key must not ask.
+        // It moves a fresh file; a confirmation would block, so a timeout
+        // turns a regression into a failure instead of a hang.
+        let src2 = inbox_file(&base, "second.txt");
+        let auto = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            runtime.execute_run_auto_retry("run_2", "evt_1", &rule, &wf, &src2),
+        )
+        .await
+        .expect("the automatic retry must not block on a confirmation");
+        assert!(!auto.unwrap().failed, "the automatic retry must run");
+        assert!(
+            runtime.pending_confirmations().is_empty(),
+            "the automatic retry must not ask"
+        );
+
+        // A manual retry (auto_retry=false) of the same key must ask again.
+        let src3 = inbox_file(&base, "third.txt");
+        let manual_runtime = runtime.clone();
+        let manual = tokio::spawn(async move {
+            manual_runtime
+                .execute_run("run_3", "evt_1", &rule, &wf, &src3)
+                .await
+        });
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            for _ in 0..50_000 {
+                if !runtime.pending_confirmations().is_empty() {
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+            false
+        })
+        .await
+        .expect("the manual retry must ask within the window");
+        assert!(asked, "the manual retry must ask for a confirmation");
+        // Decline it so the spawned run finishes.
+        let pending = runtime.pending_confirmations();
+        runtime.resolve_confirmation(&pending[0].id, false);
+        manual.await.unwrap().unwrap();
     }
 }

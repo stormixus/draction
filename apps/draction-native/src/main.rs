@@ -16,6 +16,7 @@ mod logging;
 // window itself arrives in a later sub-step.
 mod overlay;
 mod platform;
+mod safety_reason;
 mod shell;
 mod snapshot;
 mod snapshot_gif;

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use draction_app_core::{DractionRuntime, RunDetail, RuleSummary};
+use draction_app_core::{DractionRuntime, PendingConfirmation, RunDetail, RuleSummary};
 use draction_domain::settings::Settings;
 
 use crate::i18n::Locale;
@@ -136,6 +136,9 @@ pub struct App {
     pub token: Option<String>,
     /// The destructive action waiting for confirmation, if any.
     pub confirm: Option<ConfirmAction>,
+    /// The confirm-before-run queue (step 7-2): the confirmations waiting for
+    /// an answer, in creation order. The modal shows the first; the rest wait.
+    pub pending_confirmations: Vec<PendingConfirmation>,
     /// The OS theme mode, used while `settings.theme` is `"system"`.
     pub system_mode: Option<iced::theme::Mode>,
     /// Startup failure, shown instead of the shell.
@@ -218,6 +221,7 @@ impl Default for App {
             scope_draft: DEFAULT_SCOPE_DRAFT.to_string(),
             token: None,
             confirm: None,
+            pending_confirmations: Vec::new(),
             system_mode: None,
             boot_error: None,
             snapshot: None,

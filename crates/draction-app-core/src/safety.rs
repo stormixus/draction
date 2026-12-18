@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::store;
 
 mod paths;
-pub use paths::{ScopeSet, build_scope_set};
+pub use paths::{ScopeSet, build_scope_set, resolve_for_compare};
 
 /// Node types that are dangerous and need an explicit opt-in. This version
 /// ships no executor for any of them.

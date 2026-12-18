@@ -14,6 +14,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+pub mod confirm;
 pub mod ingest;
 pub mod rules;
 pub mod runs;
@@ -24,6 +25,7 @@ pub mod store;
 pub mod undo;
 pub mod watcher;
 
+pub use confirm::{ConfirmationKind, ConfirmationRefused, PendingConfirmation};
 pub use draction_lifecycle::lock::LockError;
 pub use runs::{RunDetail, RunOutcome};
 pub use undo::UndoPath;
@@ -45,6 +47,14 @@ pub struct DractionRuntime {
     /// releases it on exit, so a crash never blocks the next start. Dropping
     /// the last clone releases it.
     pub lock_file: Arc<File>,
+    /// The confirm-before-run state (step 7-2): the pending confirmations,
+    /// whether a frontend can ask, and the approvals the automatic retry
+    /// reads. See [`confirm`].
+    pub confirmations: Arc<Mutex<confirm::ConfirmState>>,
+    /// The user's home folder, for the system-folder check (step 7-2). It is
+    /// a field, not a global, so a test can inject a throwaway home; an empty
+    /// path makes every folder outside `base_dir` a system folder.
+    pub home_dir: PathBuf,
 }
 
 impl fmt::Debug for DractionRuntime {
@@ -74,6 +84,55 @@ pub struct IngestProgress {
 }
 
 pub type ProgressSender = tokio::sync::mpsc::UnboundedSender<IngestProgress>;
+
+/// The ingest permit for one file's pipeline (step 7-2).
+///
+/// The copy phase holds it; a confirmation wait inside the run phase releases
+/// it — so the other files of the batch continue — and re-acquires it before
+/// the run proceeds. The permit is behind a `Mutex` and threaded as a shared
+/// reference, so an `all_matches` file with several rules keeps one permit
+/// across its runs. `OwnedSemaphorePermit` carries no lifetime. The retry
+/// paths hold no permit (`None`); their confirmation wait holds nothing.
+pub(crate) struct IngestPermit {
+    sem: Arc<tokio::sync::Semaphore>,
+    permit: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+}
+
+impl IngestPermit {
+    /// Acquire a permit from `sem` and wrap it.
+    async fn acquire(sem: Arc<tokio::sync::Semaphore>) -> Result<Self> {
+        let permit = sem
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow::anyhow!("Ingest semaphore closed"))?;
+        Ok(Self {
+            sem,
+            permit: Mutex::new(Some(permit)),
+        })
+    }
+
+    /// Release the permit (if held), freeing the slot for another file. The
+    /// lock is never held across an await.
+    fn release(&self) {
+        if let Ok(mut guard) = self.permit.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Re-acquire the permit after a release, waiting for a free slot.
+    async fn reacquire(&self) {
+        let held = self.permit.lock().map(|guard| guard.is_some()).unwrap_or(true);
+        if held {
+            return;
+        }
+        if let Ok(permit) = self.sem.clone().acquire_owned().await
+            && let Ok(mut guard) = self.permit.lock()
+        {
+            *guard = Some(permit);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunSummary {
@@ -169,6 +228,8 @@ impl DractionRuntime {
             auth_token,
             auth_token_cell: auth_token_cell.clone(),
             lock_file,
+            confirmations: Arc::new(Mutex::new(confirm::ConfirmState::default())),
+            home_dir: dirs::home_dir().unwrap_or_default(),
         };
 
         // The single retry entry point (step 7-1b). The closure captures a
@@ -275,6 +336,39 @@ impl DractionRuntime {
             anyhow::bail!("No files found in the dropped items");
         }
 
+        // Batch-ingest confirmation (step 7-2): one ingest call over the
+        // threshold needs ONE confirmation before the first file is copied or
+        // moved. The wait happens before the semaphore exists, so no permit is
+        // held; a declined, timed-out or unavailable confirmation leaves every
+        // original file untouched and returns the structured refusal.
+        if all_files.len() > confirm::BATCH_INGEST_THRESHOLD
+            && settings
+                .require_confirmation_for
+                .iter()
+                .any(|key| key == confirm::BATCH_INGEST_KEY)
+        {
+            let outcome = self
+                .request_confirmation(
+                    confirm::ConfirmationKind::BatchIngest,
+                    None,
+                    Vec::new(),
+                    Some(all_files.len()),
+                )
+                .await;
+            if outcome != confirm::ConfirmationOutcome::Approved {
+                return Err(anyhow::Error::new(confirm::ConfirmationRefused {
+                    kind: confirm::ConfirmationKind::BatchIngest,
+                    code: if outcome == confirm::ConfirmationOutcome::Unavailable {
+                        confirm::CONFIRMATION_UNAVAILABLE_CODE
+                    } else {
+                        confirm::CONFIRMATION_DECLINED_CODE
+                    },
+                    file_count: Some(all_files.len()),
+                    paths: Vec::new(),
+                }));
+            }
+        }
+
         use tokio::task::JoinSet;
 
         let mut join_set: JoinSet<anyhow::Result<IngestResult>> = JoinSet::new();
@@ -290,10 +384,10 @@ impl DractionRuntime {
             let progress = progress.clone();
 
             join_set.spawn(async move {
-                let Ok(_permit) = sem.acquire().await else {
-                    anyhow::bail!("Ingest semaphore closed for {}", src.display());
-                };
-                ingest_one(&runtime, &src, &inbox, &settings, conflict, progress).await
+                // `ingest_one` holds the permit for the copy phase and drops
+                // it before the run phase, so a confirmation wait inside a run
+                // never blocks the other files of the batch.
+                ingest_one(&runtime, &src, &inbox, &settings, conflict, progress, sem).await
             });
         }
 
@@ -336,7 +430,13 @@ async fn ingest_one(
     settings: &Settings,
     conflict: Conflict,
     progress: Option<ProgressSender>,
+    sem: Arc<tokio::sync::Semaphore>,
 ) -> Result<IngestResult> {
+    // The ingest permit bounds the copy phase. A confirmation wait inside the
+    // run phase releases it (step 7-2), so the other files of the batch
+    // continue while the user decides.
+    let permit = IngestPermit::acquire(sem).await?;
+
     let original_name = src
         .file_name()
         .context("dropped path has no file name")?
@@ -466,8 +566,10 @@ async fn ingest_one(
         }),
     });
 
+    // The run phase: the permit travels with it, so a confirmation wait inside
+    // the run releases it and the other files continue (step 7-2).
     let action_desc =
-        ingest::run_matched_rules(runtime, &event_id, &original_name, &ext, size, &dest, settings)
+        ingest::run_matched_rules(runtime, &event_id, &original_name, &ext, size, &dest, settings, Some(&permit))
             .await;
 
     Ok(IngestResult {

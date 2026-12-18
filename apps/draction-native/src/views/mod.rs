@@ -5,6 +5,7 @@ use iced::widget::{row, text};
 use crate::theme::{Tokens, radii, type_scale};
 use crate::widgets::{El, card};
 
+pub mod confirm_run;
 pub mod run_detail;
 pub mod runs;
 pub mod rules;

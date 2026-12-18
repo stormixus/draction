@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use draction_app_core::{DractionRuntime, RunDetail, RuleSummary};
+use draction_app_core::{ConfirmationKind, DractionRuntime, PendingConfirmation, RunDetail, RuleSummary};
 use draction_domain::settings::Settings;
 use tempfile::TempDir;
 
@@ -1371,5 +1371,117 @@ mod tests {
         let limits = runtime.undo_stack.lock().unwrap().limits();
         assert_eq!(limits.depth, 20);
         assert_eq!(limits.ttl_secs, 60);
+    }
+
+    // --- step 7-2: the confirm-before-run queue, dialog keys, waiting pose ---
+
+    fn confirmation(id: &str, kind: ConfirmationKind) -> PendingConfirmation {
+        PendingConfirmation {
+            id: id.to_string(),
+            kind,
+            rule_name: Some("TXT -> Work".to_string()),
+            paths: vec!["/usr/local/bin".to_string()],
+            file_count: Some(101),
+        }
+    }
+
+    /// A confirmation joins the queue, and a duplicate id does not double it.
+    #[test]
+    fn confirmations_queue_and_deduplicate() {
+        let mut state = App::default();
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c1", ConfirmationKind::SystemFolders)),
+        );
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c1", ConfirmationKind::SystemFolders)),
+        );
+        assert_eq!(state.pending_confirmations.len(), 1, "a duplicate id is ignored");
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c2", ConfirmationKind::BatchIngest)),
+        );
+        assert_eq!(state.pending_confirmations.len(), 2);
+        assert_eq!(state.pending_confirmations[0].id, "c1");
+        assert_eq!(state.pending_confirmations[1].id, "c2");
+    }
+
+    /// A resolved confirmation leaves the queue; the rest wait their turn.
+    #[test]
+    fn a_resolved_confirmation_leaves_the_queue() {
+        let mut state = App::default();
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c1", ConfirmationKind::SystemFolders)),
+        );
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c2", ConfirmationKind::BatchIngest)),
+        );
+        let _ = update(&mut state, Message::ConfirmationResolved("c1".to_string(), true));
+        assert_eq!(state.pending_confirmations.len(), 1);
+        assert_eq!(state.pending_confirmations[0].id, "c2");
+    }
+
+    /// Escape (and the backdrop / close button, all `CloseDialog`) declines the
+    /// front confirmation; the next one stays queued.
+    #[test]
+    fn escape_declines_the_front_confirmation() {
+        let mut state = App::default();
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c1", ConfirmationKind::SystemFolders)),
+        );
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c2", ConfirmationKind::BatchIngest)),
+        );
+        let _ = update(&mut state, Message::CloseDialog);
+        assert_eq!(state.pending_confirmations.len(), 1, "the front is declined");
+        assert_eq!(state.pending_confirmations[0].id, "c2");
+    }
+
+    /// Answering (Run or Cancel) removes the confirmation from the queue. The
+    /// runtime call itself is covered by the core confirm tests.
+    #[test]
+    fn answering_a_confirmation_removes_it() {
+        let mut state = App::default();
+        let _ = update(
+            &mut state,
+            Message::ConfirmationRequired(confirmation("c1", ConfirmationKind::BatchIngest)),
+        );
+        let _ = update(
+            &mut state,
+            Message::AnswerConfirmation {
+                id: "c1".to_string(),
+                approved: true,
+            },
+        );
+        assert!(state.pending_confirmations.is_empty());
+    }
+
+    /// While a confirmation is pending Draky waits in his normal pose (idle),
+    /// not the eating loop; when it clears, eating resumes.
+    #[test]
+    fn draky_waits_in_his_normal_pose_while_a_confirmation_is_pending() {
+        use crate::i18n::Locale;
+        use crate::overlay::anim::State as DrakyState;
+        use crate::overlay::behavior::Personality;
+
+        let mut overlay = crate::overlay::Overlay::new(crate::overlay::anim::Config::default());
+        overlay.drop_started(
+            std::path::Path::new("/tmp/a.txt"),
+            false,
+            Personality::default(),
+            Locale::default(),
+        );
+        assert_eq!(overlay.state(), DrakyState::Eating, "a drop starts the eating loop");
+
+        overlay.set_waiting_confirmation(true);
+        assert_eq!(overlay.state(), DrakyState::Idle, "the waiting pose replaces eating");
+
+        overlay.set_waiting_confirmation(false);
+        assert_eq!(overlay.state(), DrakyState::Eating, "eating resumes");
     }
 }

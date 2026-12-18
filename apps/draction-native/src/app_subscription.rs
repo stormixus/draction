@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use draction_app_core::{DractionRuntime, IngestProgress};
+use draction_app_core::{DractionRuntime, IngestProgress, PendingConfirmation};
 use draction_events::EventBus;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
@@ -292,30 +292,7 @@ fn event_bus_subscription(runtime: &DractionRuntime) -> iced::Subscription<Messa
             let mut receiver = state?;
 
             match receiver.recv().await {
-                Ok(envelope) => {
-                    let event_type = envelope
-                        .payload
-                        .get("type")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    // The inbox-location fallback carries a user-facing
-                    // message; the toast stack shows it instead of a bare
-                    // refresh trigger.
-                    let message = if event_type == draction_app_core::ingest::INBOX_FALLBACK_EVENT {
-                        Message::BusError(
-                            envelope
-                                .payload
-                                .get("message")
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("The Inbox location is not usable.")
-                                .to_string(),
-                        )
-                    } else {
-                        Message::BusEvent(event_type)
-                    };
-                    Some((message, Some(receiver)))
-                }
+                Ok(envelope) => Some((envelope_to_message(&envelope.payload), Some(receiver))),
                 // Missed events mean the list may be stale; reload rather than
                 // render a list the bus has moved past.
                 Err(RecvError::Lagged(_)) => Some((Message::BusLagged, Some(receiver))),
@@ -323,6 +300,56 @@ fn event_bus_subscription(runtime: &DractionRuntime) -> iced::Subscription<Messa
             }
         })
     })
+}
+
+/// Map one event-bus envelope to the message the app reacts to.
+///
+/// Most events are a bare refresh trigger; the inbox-location fallback, the
+/// confirm-before-run events and a `RUN_FAILED` reason carry more (step 7-2).
+fn envelope_to_message(payload: &serde_json::Value) -> Message {
+    let event_type = payload
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default();
+
+    if event_type == draction_app_core::ingest::INBOX_FALLBACK_EVENT {
+        return Message::BusError(
+            payload
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("The Inbox location is not usable.")
+                .to_string(),
+        );
+    }
+    if event_type == draction_app_core::confirm::CONFIRMATION_REQUIRED_EVENT {
+        return serde_json::from_value::<PendingConfirmation>(payload.clone())
+            .map(Message::ConfirmationRequired)
+            .unwrap_or(Message::BusEvent(event_type.to_string()));
+    }
+    if event_type == draction_app_core::confirm::CONFIRMATION_RESOLVED_EVENT {
+        let id = payload
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let approved = payload.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+        return Message::ConfirmationResolved(id, approved);
+    }
+    if event_type == "RUN_FAILED" {
+        let error = payload.get("error");
+        let field = |name: &str| {
+            error
+                .and_then(|e| e.get(name))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        };
+        return Message::RunFailed {
+            code: field("code"),
+            kind: field("kind"),
+            subject: field("subject"),
+        };
+    }
+    Message::BusEvent(event_type.to_string())
 }
 
 /// Process-wide registry of event buses, keyed by API port.

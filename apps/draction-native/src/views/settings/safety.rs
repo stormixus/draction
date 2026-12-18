@@ -171,9 +171,13 @@ fn dangerous_nodes<'a>(
     settings::section(
         tokens,
         tr(locale, "Dangerous nodes"),
+        // Honest about this version: the gate blocks these nodes, and even an
+        // allowed one has no executor yet (step 7-1). The old React hint
+        // ("each one needs a second confirmation") described a confirmation
+        // that was never implemented.
         Some(tr(
             locale,
-            "Disabled by default. Each one needs a second confirmation.",
+            "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
         )),
         body.into(),
     )

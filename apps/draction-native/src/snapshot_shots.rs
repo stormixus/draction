@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use draction_app_core::{ConfirmationKind, PendingConfirmation};
+
 use crate::app::{App, ConfirmAction, Message, ToastAction, ToastTone};
 use crate::widgets::nav_item::Pane;
 
@@ -18,6 +20,10 @@ pub enum Scene {
     UndoToast,
     /// Show the erase confirmation dialog.
     ConfirmErase,
+    /// Show the confirm-before-run modal for a batch ingest (step 7-2).
+    ConfirmBatch,
+    /// Show the confirm-before-run modal for a system-folder run (step 7-2).
+    ConfirmSystem,
 }
 
 /// One screenshot: the pane to show, the theme/locale to force, the file-name
@@ -54,12 +60,16 @@ pub const SHOTS: [Shot; 11] = [
 
 /// The extra shots, run only when the database was seeded (both
 /// `DRACTION_SNAPSHOT_DIR` and `DRACTION_BASE_DIR` set): the runs list with the
-/// seeded data, the failed run's detail, the undo toast and the erase dialog.
-pub const EXTRA_SHOTS: [Shot; 4] = [
+/// seeded data, the failed run's detail, the undo toast, the erase dialog, the
+/// two confirm-before-run modals and the safety-blocked run's detail.
+pub const EXTRA_SHOTS: [Shot; 7] = [
     Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "runs", scene: Scene::Plain },
     Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "run-detail", scene: Scene::RunDetail(crate::snapshot_seed::FAILED_RUN_ID) },
     Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "toast-undo", scene: Scene::UndoToast },
     Shot { pane: Pane::Advanced, theme: "dark", lang: "ko", slug: "confirm-erase", scene: Scene::ConfirmErase },
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "confirm-batch", scene: Scene::ConfirmBatch },
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "confirm-system", scene: Scene::ConfirmSystem },
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "run-blocked", scene: Scene::RunDetail(crate::snapshot_seed::BLOCKED_RUN_ID) },
 ];
 
 /// The file name `<slug>-<theme>-<lang>.png`.
@@ -82,6 +92,7 @@ pub fn apply(app: &mut App, shot: &Shot) {
     app.selected_run = None;
     app.confirm = None;
     app.toasts.clear();
+    app.pending_confirmations.clear();
     match shot.scene {
         Scene::Plain => {}
         Scene::RunDetail(id) => app.selected_run = Some(id.to_string()),
@@ -102,6 +113,20 @@ pub fn apply(app: &mut App, shot: &Shot) {
             );
         }
         Scene::ConfirmErase => app.confirm = Some(ConfirmAction::EraseRuntime),
+        Scene::ConfirmBatch => app.pending_confirmations.push(PendingConfirmation {
+            id: "confirm_seed_batch".to_string(),
+            kind: ConfirmationKind::BatchIngest,
+            rule_name: None,
+            paths: Vec::new(),
+            file_count: Some(101),
+        }),
+        Scene::ConfirmSystem => app.pending_confirmations.push(PendingConfirmation {
+            id: "confirm_seed_system".to_string(),
+            kind: ConfirmationKind::SystemFolders,
+            rule_name: Some("TXT -> Work".to_string()),
+            paths: vec!["/usr/local/bin".to_string()],
+            file_count: None,
+        }),
     }
 }
 
@@ -150,8 +175,8 @@ mod tests {
         assert_eq!(file_name(&shot), "rules_behavior-dark-ko.png");
     }
 
-    /// The seeded extras cover the four views the task names, each with a
-    /// distinct file name.
+    /// The seeded extras cover the views the task names, each with a distinct
+    /// file name.
     #[test]
     fn the_extra_shots_have_distinct_file_names() {
         let names: Vec<String> = EXTRA_SHOTS.iter().map(file_name).collect();
@@ -161,7 +186,10 @@ mod tests {
                 "runs-dark-ko.png",
                 "run-detail-dark-ko.png",
                 "toast-undo-dark-ko.png",
-                "confirm-erase-dark-ko.png"
+                "confirm-erase-dark-ko.png",
+                "confirm-batch-dark-ko.png",
+                "confirm-system-dark-ko.png",
+                "run-blocked-dark-ko.png",
             ]
         );
     }

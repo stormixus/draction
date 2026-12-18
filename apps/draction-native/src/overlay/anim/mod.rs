@@ -163,6 +163,15 @@ impl Animator {
         }
     }
 
+    /// Move into `state` immediately, bypassing the Eating minimum. Used when
+    /// the app interrupts the eating loop for a reason that is not an ingest
+    /// result — step 7-2: a confirmation wait shows the waiting pose at once
+    /// instead of after the chew minimum. The springs keep their position, so
+    /// the pose never jumps.
+    pub fn force_state(&mut self, state: State, now: Duration) {
+        self.enter(state, now);
+    }
+
     /// Restart in `state`, snapping the springs to rest. Used when a preview
     /// pane is (re)shown, so a fresh preview never inherits the old pose.
     pub fn reset(&mut self, state: State, now: Duration) {

@@ -165,6 +165,12 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
             layers.push(confirm_dialog(tokens, locale, action));
         }
 
+        // The confirm-before-run modal (step 7-2): the front of the queue,
+        // above the other dialogs and below the toasts.
+        if let Some(front) = state.pending_confirmations.first() {
+            layers.push(views::confirm_run::view(tokens, locale, front));
+        }
+
         if let Some(toasts) = crate::widgets::toast::toast_stack(tokens, &state.toasts) {
             layers.push(toasts);
         }

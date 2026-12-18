@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use draction_app_core::{DractionRuntime, IngestResult, RunDetail, RuleSummary};
+use draction_app_core::{DractionRuntime, IngestResult, PendingConfirmation, RunDetail, RuleSummary};
 use draction_domain::settings::Settings;
 
 use crate::widgets::nav_item::Pane;
@@ -394,6 +394,21 @@ pub enum Message {
     ConfirmProceed,
     /// A confirmed destructive action finished.
     DangerFinished(Result<ConfirmAction, String>),
+    /// The event bus delivered a confirm-before-run request (step 7-2): the
+    /// confirmation joins the queue and the modal shows it.
+    ConfirmationRequired(PendingConfirmation),
+    /// The event bus delivered a confirmation's answer (approved, declined or
+    /// timed out): it leaves the queue.
+    ConfirmationResolved(String, bool),
+    /// The user answered the front confirmation: Run approves, Cancel declines.
+    AnswerConfirmation {
+        /// Which confirmation.
+        id: String,
+        /// True approves, false declines.
+        approved: bool,
+    },
+    /// The run detail's "Open Safety settings" button (path_scope blocks).
+    OpenSafetySettings,
     /// The About pane's "Check for updates" button.
     CheckUpdates,
     /// The About pane's "Release notes" button.
@@ -445,6 +460,17 @@ pub enum Message {
     IngestProgress(u64, f64),
     /// The event bus produced something worth refreshing for.
     BusEvent(String),
+    /// A `RUN_FAILED` whose error carries a reason (step 7-2). The toast shows
+    /// a localized reason built from these fields for the safety/confirmation
+    /// codes; `None` when the payload carries no error.
+    RunFailed {
+        /// The error `code` (`SAFETY_BLOCKED`, `CONFIRMATION_DECLINED`, …).
+        code: Option<String>,
+        /// The error `kind` (`path_scope`, `system_folders`, …).
+        kind: Option<String>,
+        /// The error `subject` (a path or a node type).
+        subject: Option<String>,
+    },
     /// An error event from the bus carries a user-facing message (the
     /// inbox-location fallback); the toast stack shows it.
     BusError(String),

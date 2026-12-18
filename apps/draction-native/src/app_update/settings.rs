@@ -7,7 +7,7 @@ use draction_domain::settings::Settings;
 
 use crate::app::{App, Message, SettingsField, TextEdit, ToastTone, draky_config, TEXT_DEBOUNCE};
 
-use super::{overlay, tray, window};
+use super::{bus, overlay, tray, window};
 
 /// The settings-domain messages.
 pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Message>> {
@@ -20,6 +20,9 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             if crate::snapshot_seed::should_seed() {
                 crate::snapshot_seed::seed(runtime);
             }
+            // The native app can show the confirm-before-run modal, so it
+            // registers that it can ask (step 7-2).
+            runtime.enable_confirmations();
             state.runtime = Some(runtime.clone());
             let task = state.load_settings();
             Some(iced::Task::batch([task, state.refresh()]))
@@ -42,6 +45,9 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             }
             sync_log_level(state);
             tray::sync_tray(state);
+            // Load any pending confirmations at window open, so a missed event
+            // cannot lose one (step 7-2).
+            bus::load_pending_confirmations(state);
 
             // The main window opens here rather than at boot, so
             // `run_minimized` can start with only the overlay and the tray.

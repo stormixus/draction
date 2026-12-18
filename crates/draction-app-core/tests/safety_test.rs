@@ -29,6 +29,10 @@ fn test_runtime(base: &Path) -> DractionRuntime {
         auth_token: "test-token".to_string(),
         auth_token_cell: Arc::new(RwLock::new("test-token".to_string())),
         lock_file,
+        confirmations: Arc::new(Mutex::new(draction_app_core::confirm::ConfirmState::default())),
+        // Empty: the system-folder check treats every folder outside base_dir
+        // as a system folder. The confirmation tests inject a throwaway home.
+        home_dir: PathBuf::new(),
     }
 }
 

@@ -298,6 +298,9 @@ mod tests {
             auth_token: "test-token".to_string(),
             auth_token_cell: Arc::new(RwLock::new("test-token".to_string())),
             lock_file,
+            confirmations: Arc::new(Mutex::new(crate::confirm::ConfirmState::default())),
+            // The erase tests never touch the system-folder check.
+            home_dir: PathBuf::new(),
         }
     }
 

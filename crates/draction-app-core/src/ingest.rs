@@ -130,7 +130,12 @@ pub fn matched_rules<'a>(rules: &'a [Rule], ctx: &EvalCtx, policy: &str) -> Vec<
 /// next rule works on the new path. A failed run is retried once after
 /// [`AUTO_RETRY_DELAY`] when `settings.auto_retry` is on; the retry itself is
 /// never retried again.
-pub async fn run_matched_rules(
+///
+/// `permit` is the file's ingest permit (step 7-2): a confirmation wait inside
+/// a run releases it so the other files continue, and an `all_matches` file
+/// keeps one permit across its runs. Crate-private: the permit type is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_matched_rules(
     runtime: &DractionRuntime,
     event_id: &str,
     original_name: &str,
@@ -138,6 +143,7 @@ pub async fn run_matched_rules(
     size: u64,
     dest: &Path,
     settings: &Settings,
+    permit: Option<&crate::IngestPermit>,
 ) -> Option<String> {
     let rules = store::ensure_rules(&runtime.base_dir).await.ok()?;
     let workflows = store::ensure_workflows(&runtime.base_dir).await.ok()?;
@@ -157,7 +163,15 @@ pub async fn run_matched_rules(
         };
 
         let outcome = runtime
-            .execute_run(&ids::new_run_id(), event_id, rule, workflow, &current)
+            .execute_run_with_permit(
+                &ids::new_run_id(),
+                event_id,
+                rule,
+                workflow,
+                &current,
+                false,
+                permit,
+            )
             .await
             .ok()?;
 
@@ -196,8 +210,10 @@ fn schedule_auto_retry(
     tokio::spawn(async move {
         tokio::time::sleep(AUTO_RETRY_DELAY).await;
         let run_id = ids::new_run_id();
+        // The automatic retry (step 7-2): after an approval it does not ask
+        // for the system-folder confirmation again.
         match runtime
-            .execute_run(&run_id, &event_id, &rule, &workflow, &current)
+            .execute_run_auto_retry(&run_id, &event_id, &rule, &workflow, &current)
             .await
         {
             Ok(outcome) if outcome.failed => {

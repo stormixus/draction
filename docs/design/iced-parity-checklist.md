@@ -26,18 +26,6 @@ Source files referenced:
 Product decisions that block the remaining parity items. Recorded here so the
 audit (step 6-3) does not silently tick them:
 
-- **`allowed_path_scopes` vs the default rules.** The default scopes are
-  `~/Draction/Inbox` and `~/Draction/Work` (`crates/draction-domain/src/settings.rs`),
-  but the seeded default rules move files to `~/Draction/Photos`,
-  `~/Draction/Videos` and `~/Draction/Documents` (`crates/draction-app-core/src/store.rs`).
-  Scope enforcement does not exist yet; when it is implemented it would block
-  the default rules unless the defaults change first (widen the default scopes
-  or retarget the rules). A product decision is needed before enforcement.
-- **Dangerous nodes and confirmations are not enforced.** The
-  `allowed_dangerous_nodes` and `require_confirmation_for` switches are stored
-  but inert: the engine runs `exec`/`ssh`/`delete` nodes without a second
-  confirmation, and batch ingests are not gated. Enforcement is a product
-  decision (which nodes count as dangerous, where the confirmation UI lives).
 - **Pairing has no backend.** The Connections pane's pairing input and
   "Approve incoming" button are UI only: there is no pairing protocol, no
   OpenClaw bridge backend, and nothing ever sets `openclaw_paired`. The pane
@@ -271,17 +259,22 @@ Section description: "Workflows can only read or write inside these roots."
 
 ### Section: Dangerous nodes
 
-Section description: "Disabled by default. Each one needs a second confirmation."
+Section description (iced port, step 7-2): "Disabled by default. This version
+blocks these nodes and cannot run them even when allowed." The React hint
+("Each one needs a second confirmation.") described a confirmation that was
+never implemented; the iced port says what the gate actually does.
 
 - [x] Row "exec · run shell commands" — Switch — toggles `"exec"` in `allowed_dangerous_nodes` array.
 - [x] Row "ssh · remote shell" — Switch — toggles `"ssh"` in `allowed_dangerous_nodes` array.
 - [x] Row "delete · permanently remove files" — Switch — toggles `"delete"` in `allowed_dangerous_nodes` array — last row.
 - [x] Toggling any dangerous node also sets `dangerous_nodes_enabled` to `true` when the array becomes non-empty, `false` when empty.
+- [x] The three Safety fields (`allowed_path_scopes`, `allowed_dangerous_nodes`, `require_confirmation_for`) are enforced by the core (steps 7-1/7-2), so their rows carry no "Not active yet" chip.
 
 ### Section: Confirmations
 
 - [x] Row "Confirm rules that touch system folders" — Switch — toggles `"system_folders"` in `require_confirmation_for` array.
 - [x] Row "Confirm batch ingests over 100 files" — Switch — toggles `"batch_ingest"` in `require_confirmation_for` array — last row.
+- [x] Both switches are enforced (step 7-2): a system-folder run or a >100-file batch raises a confirm-before-run modal in the main window (Cancel / Run; Escape and the backdrop decline; Enter never approves), queued one after another. A declined, timed-out or unavailable confirmation fails the run (`CONFIRMATION_DECLINED` / `CONFIRMATION_UNAVAILABLE`) or refuses the batch, leaving every original file untouched.
 
 ---
 
@@ -758,8 +751,12 @@ Every row editing one of these carries the chip; `INERT_FIELDS` is the single so
 - [x] `notification_sound` — the shell plays no sound.
 - [x] `api_bind_address` — the API server binds hardcoded in `draction-api`.
 - [x] `openclaw_auto_suggest_rules`, `openclaw_send_file_metadata` — no code reads them.
-- [x] `allowed_path_scopes`, `allowed_dangerous_nodes`, `require_confirmation_for` — no scope or confirmation enforcement exists (`dangerous_nodes_enabled` follows the node list and is equally inert).
 - [x] `log_retention_days` — logs are not persisted per the setting.
+
+The three Safety fields left this list in steps 7-1/7-2: `allowed_path_scopes`
+is enforced by the scope gate, `allowed_dangerous_nodes` by the dangerous-node
+gate, and `require_confirmation_for` by the confirm-before-run queue, so their
+rows no longer carry the chip.
 
 ### No chip, by design
 

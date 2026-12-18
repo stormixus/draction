@@ -1,11 +1,13 @@
 //! The event bus: the messages the in-process bus subscription feeds into the
 //! app — list refreshes, the overlay's reactions, the second instance's show
-//! request and the core's configuration errors.
+//! request, the core's configuration errors, and the confirm-before-run queue
+//! (step 7-2).
 
 use std::time::Duration;
 
 use crate::app::{App, Message, ToastTone};
 use crate::overlay::behavior::Phase;
+use crate::safety_reason;
 
 use super::{overlay, window};
 
@@ -16,9 +18,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // Any bus message counts as activity: React resets the sleep
             // timer on every WebSocket message, so a watched-folder ingest
             // or a run finishing elsewhere wakes Draky.
-            if state.overlay.window_id.is_some() {
-                state.overlay.mark_activity();
-            }
+            mark_activity(state);
             let mut task = iced::Task::none();
             if event_type.starts_with("RUN_") || event_type == "UNDO_DONE" {
                 task = state.refresh();
@@ -28,28 +28,79 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
                 tracing::info!("UI_SHOW received: bringing the main window forward");
                 task = window::show_main_window(state);
             }
-            // The overlay reacts to the bus while its window is open.
-            if state.overlay.window_id.is_some() {
-                match event_type.as_str() {
-                    // RUN_FAILED overrides a success (the spec).
-                    "RUN_FAILED" => {
-                        let (personality, locale) = overlay::overlay_voice(state);
-                        let toast_on_failure = state
-                            .settings
-                            .as_ref()
-                            .map(|s| s.toast_on_failure)
-                            .unwrap_or(true);
-                        state.overlay.run_failed(personality, locale, toast_on_failure);
-                    }
-                    // A watched-folder ingest: a short eat+burp, but only when
-                    // no local drop owns the animator.
-                    "EVENT_INGESTED" if state.overlay.flow.phase() == Phase::Idle => {
-                        state.overlay.watched_ingest();
-                    }
-                    _ => {}
-                }
+            // The overlay reacts to the bus while its window is open. A
+            // `RUN_FAILED` arrives as `Message::RunFailed` (it carries the
+            // reason), so it is not handled here.
+            if state.overlay.window_id.is_some()
+                && event_type == "EVENT_INGESTED"
+                && state.overlay.flow.phase() == Phase::Idle
+            {
+                state.overlay.watched_ingest();
             }
             Some(task)
+        }
+
+        // A run failed. The overlay plays its fail reaction; a safety- or
+        // confirmation-blocked run also puts a localized reason in the main
+        // window's toast stack, honouring the failure-toast toggle (step 7-2).
+        Message::RunFailed { code, kind, subject } => {
+            mark_activity(state);
+            let task = state.refresh();
+            let toast_on_failure = state
+                .settings
+                .as_ref()
+                .map(|s| s.toast_on_failure)
+                .unwrap_or(true);
+            if state.overlay.window_id.is_some() {
+                let (personality, locale) = overlay::overlay_voice(state);
+                state.overlay.run_failed(personality, locale, toast_on_failure);
+            }
+            if toast_on_failure
+                && safety_reason::is_safety_code(code.as_deref())
+                && let Some(reason) = safety_reason::localized_reason(
+                    state.locale(),
+                    code.as_deref(),
+                    kind.as_deref(),
+                    subject.as_deref(),
+                )
+            {
+                state.push_toast(
+                    reason,
+                    None,
+                    ToastTone::Error,
+                    Duration::from_millis(6000),
+                    None,
+                );
+            }
+            Some(task)
+        }
+
+        // A confirm-before-run request: it joins the queue, Draky waits in his
+        // normal pose, and the main window comes forward so the modal is seen.
+        Message::ConfirmationRequired(confirmation) => {
+            mark_activity(state);
+            if !state
+                .pending_confirmations
+                .iter()
+                .any(|c| c.id == confirmation.id)
+            {
+                state.pending_confirmations.push(confirmation.clone());
+            }
+            state.overlay.set_waiting_confirmation(true);
+            Some(window::show_main_window(state))
+        }
+
+        // A confirmation was answered (approved, declined or timed out): it
+        // leaves the queue; when the queue empties Draky stops waiting.
+        Message::ConfirmationResolved(id, _approved) => {
+            mark_activity(state);
+            state
+                .pending_confirmations
+                .retain(|confirmation| confirmation.id != *id);
+            if state.pending_confirmations.is_empty() {
+                state.overlay.set_waiting_confirmation(false);
+            }
+            Some(iced::Task::none())
         }
 
         Message::BusError(message) => {
@@ -75,9 +126,45 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
 
         Message::BusLagged => {
             // Missed events mean the list may be stale; reload from the source.
+            // A missed CONFIRMATION_REQUIRED would otherwise lose a pending
+            // confirmation, so the queue is reloaded from the runtime too.
+            load_pending_confirmations(state);
             Some(state.refresh())
         }
 
         _ => None,
+    }
+}
+
+/// Any bus message counts as activity for the overlay's sleep timer.
+fn mark_activity(state: &mut App) {
+    if state.overlay.window_id.is_some() {
+        state.overlay.mark_activity();
+    }
+}
+
+/// Answer the front confirmation: remove it from the queue and tell the
+/// runtime. `resolve_confirmation` is synchronous; the `CONFIRMATION_RESOLVED`
+/// event the waiting task emits then confirms the removal (deduplicated).
+pub(super) fn answer_confirmation(state: &mut App, id: &str, approved: bool) {
+    state
+        .pending_confirmations
+        .retain(|confirmation| confirmation.id != id);
+    if state.pending_confirmations.is_empty() {
+        state.overlay.set_waiting_confirmation(false);
+    }
+    if let Some(runtime) = state.runtime.clone() {
+        runtime.resolve_confirmation(id, approved);
+    }
+}
+
+/// Load `pending_confirmations()` so a missed event cannot lose one. Called
+/// when the main window opens; the runtime list is the source of truth.
+pub(super) fn load_pending_confirmations(state: &mut App) {
+    if let Some(runtime) = state.runtime.clone() {
+        state.pending_confirmations = runtime.pending_confirmations();
+        state
+            .overlay
+            .set_waiting_confirmation(!state.pending_confirmations.is_empty());
     }
 }

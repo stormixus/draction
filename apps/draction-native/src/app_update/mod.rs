@@ -80,6 +80,22 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             state.selected_run = None;
             // The confirm dialog's backdrop and close button are its Cancel.
             state.confirm = None;
+            // The confirm-before-run modal's backdrop, close button and Escape
+            // are its Cancel too: the front confirmation is declined (7-2).
+            if let Some(front) = state.pending_confirmations.first() {
+                let id = front.id.clone();
+                bus::answer_confirmation(state, &id, false);
+            }
+            iced::Task::none()
+        }
+        Message::AnswerConfirmation { id, approved } => {
+            bus::answer_confirmation(state, &id, approved);
+            iced::Task::none()
+        }
+        Message::OpenSafetySettings => {
+            // The run detail's path-scope block points at the Safety pane.
+            state.pane = Pane::Safety;
+            state.selected_run = None;
             iced::Task::none()
         }
         Message::Tick => {
@@ -157,6 +173,9 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::BusEvent(_)
         | Message::BusError(_)
         | Message::BusLagged
+        | Message::RunFailed { .. }
+        | Message::ConfirmationRequired(_)
+        | Message::ConfirmationResolved(_, _)
         | Message::DropBatchElapsed
         | Message::DesktopIntegration
         | Message::Tray(_)

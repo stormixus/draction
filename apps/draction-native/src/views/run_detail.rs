@@ -7,6 +7,7 @@ use iced::{Alignment, Fill};
 use crate::app::Message;
 use crate::format::{duration, format_time};
 use crate::i18n::{Locale, tr};
+use crate::safety_reason;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::widgets::{El, buttons, dialog, pill};
 use crate::widgets::pill::RunStatus;
@@ -160,17 +161,47 @@ fn retry_button<'a>(
 }
 
 /// The danger box holding the run's error payload.
+///
+/// A safety- or confirmation-blocked run shows a localized reason built from
+/// the error `code`/`kind`/`subject` (step 7-2), never the raw JSON or an
+/// English message in a Korean UI; a path-scope block also offers the
+/// "Open Safety settings" button. Any other error keeps its message.
 fn error_section<'a>(tokens: &'a Tokens, locale: Locale, error_json: &str) -> El<'a> {
-    let content = column![
+    let value: serde_json::Value = serde_json::from_str(error_json).unwrap_or_default();
+    let code = value.get("code").and_then(|c| c.as_str());
+    let kind = value.get("kind").and_then(|k| k.as_str());
+    let subject = value.get("subject").and_then(|s| s.as_str());
+
+    let reason = safety_reason::localized_reason(locale, code, kind, subject)
+        .unwrap_or_else(|| pretty_error(error_json));
+
+    let mut content = column![
         text(tr(locale, "Error"))
             .size(type_scale::SM)
             .color(tokens.palette.danger),
-        text(pretty_error(error_json))
+        text(reason)
             .size(type_scale::SM)
             .color(tokens.palette.danger)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
     ]
     .spacing(radii::XS);
+
+    // A path-scope block is fixed in the Safety pane, so offer a shortcut.
+    if safety_reason::opens_safety_settings(code, kind) {
+        content = content.push(
+            row![
+                Space::new().width(Fill),
+                buttons::button_widget(
+                    tokens,
+                    tr(locale, "Open Safety settings"),
+                    buttons::Variant::Ghost,
+                    Some(Message::OpenSafetySettings),
+                ),
+            ]
+            .width(Fill)
+            .align_y(Alignment::Center),
+        );
+    }
 
     crate::widgets::card::banner(tokens, tokens.palette.danger, content.into())
 }
@@ -300,5 +331,35 @@ mod tests {
         assert!(artifacts_of(None).is_none());
         assert!(artifacts_of(Some("not json")).is_none());
         assert!(artifacts_of(Some("[]")).unwrap().is_empty());
+    }
+
+    /// A safety-blocked run's detail builds in both locales: the error section
+    /// shows the localized reason and the path-scope block offers the Safety
+    /// shortcut (step 7-2).
+    #[test]
+    fn a_blocked_run_detail_builds_with_the_localized_reason() {
+        let tokens = Tokens::default();
+        let run = RunDetail {
+            summary: draction_app_core::RunSummary {
+                id: "run_1".to_string(),
+                event_id: "evt_1".to_string(),
+                rule_id: "rule_1".to_string(),
+                workflow_id: "wf_1".to_string(),
+                status: "failed".to_string(),
+                started_at: "2026-05-04T13:45:00Z".to_string(),
+                finished_at: None,
+                error_json: Some(
+                    r#"{"code":"SAFETY_BLOCKED","kind":"path_scope","subject":"/usr/local/bin","message":"raw english","retryable":false}"#
+                        .to_string(),
+                ),
+                artifacts_json: None,
+            },
+            file_name: Some("a.txt".to_string()),
+            file_path: None,
+            rule_name: Some("rule".to_string()),
+        };
+        for locale in [Locale::En, Locale::Ko] {
+            let _: El = view(&tokens, &run, locale, false, "YYYY-MM-DD");
+        }
     }
 }

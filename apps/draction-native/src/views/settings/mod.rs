@@ -31,6 +31,9 @@ use crate::widgets::{El, pill, settings, switch};
 /// (`crates/draction-app-core/src/lib.rs`), and step 6-2 added `inbox_location`
 /// (the ingest root, with a fallback and an error event), `match_policy`,
 /// `concurrency` and `auto_retry` (`crates/draction-app-core/src/ingest.rs`).
+/// The three Safety fields — `allowed_path_scopes`, `allowed_dangerous_nodes`
+/// and `require_confirmation_for` — are enforced by the core safety gate and
+/// the confirm-before-run queue (steps 7-1/7-2).
 /// The eight `draky_*` fields, the two toast toggles and `show_draky_on_launch`
 /// act on the overlay window and its drop behavior (steps 4-3/4-4), and
 /// `reduce_motion` now has an animated surface to act on. `launch_at_login`
@@ -55,10 +58,6 @@ pub const INERT_FIELDS: &[&str] = &[
     "api_bind_address",
     "openclaw_auto_suggest_rules",
     "openclaw_send_file_metadata",
-    // Safety — no scope or confirmation enforcement exists.
-    "allowed_path_scopes",
-    "allowed_dangerous_nodes",
-    "require_confirmation_for",
     // Advanced — logs are not persisted per the setting.
     "log_retention_days",
 ];
@@ -348,6 +347,10 @@ mod tests {
             "match_policy",
             "concurrency",
             "auto_retry",
+            // The Safety settings (steps 7-1/7-2).
+            "allowed_path_scopes",
+            "allowed_dangerous_nodes",
+            "require_confirmation_for",
         ] {
             assert!(!is_inert(field), "{field} has a real effect");
         }
@@ -355,7 +358,6 @@ mod tests {
             "inbox_size_limit_gb",
             "unmatched_files_policy",
             "api_bind_address",
-            "allowed_path_scopes",
             "log_retention_days",
         ] {
             assert!(is_inert(field), "{field} is stored but inert");

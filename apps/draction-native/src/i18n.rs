@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 293] = [
+const KO: [(&str, &str); 305] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -513,6 +513,45 @@ const KO: [(&str, &str); 293] = [
         "Retry a failed run once, automatically.",
         "실패한 실행을 자동으로 한 번 다시 시도합니다.",
     ),
+    // Confirm-before-run and the safety/confirmation reasons (step 7-2).
+    (
+        "A rule would write to {subject}, outside the allowed folders. Add it in Settings > Safety.",
+        "규칙이 허용된 폴더 밖인 {subject}에 쓰려고 합니다. 안전 설정에서 허용하세요.",
+    ),
+    (
+        "The '{subject}' node is dangerous and is not allowed. Enable it in Settings > Safety.",
+        "'{subject}' 노드는 위험해서 허용되지 않습니다. 안전 설정에서 활성화하세요.",
+    ),
+    (
+        "The '{subject}' node is allowed, but this version cannot run it yet.",
+        "'{subject}' 노드는 허용되었지만 이 버전에서는 아직 실행할 수 없습니다.",
+    ),
+    (
+        "The confirmation was declined: the rule would have written to {subject}.",
+        "확인이 거부되었습니다: 규칙이 {subject}에 쓰려고 했습니다.",
+    ),
+    (
+        "The rule would write to {subject}, a system folder, but this client cannot ask. Turn off 'system_folders' in Settings > Safety.",
+        "규칙이 시스템 폴더인 {subject}에 쓰려고 하지만 이 클라이언트는 확인을 요청할 수 없습니다. 안전 설정에서 'system_folders'를 끄세요.",
+    ),
+    ("Confirmation needed", "확인이 필요합니다"),
+    (
+        "A rule would write to a system folder. Nothing is written until you confirm.",
+        "규칙이 시스템 폴더에 쓰려고 합니다. 확인하기 전에는 아무것도 쓰지 않습니다.",
+    ),
+    (
+        "This drop has {count} files. Ingest all of them?",
+        "이 드롭에 파일이 {count}개 있습니다. 모두 수집할까요?",
+    ),
+    ("Rule", "규칙"),
+    ("Run", "실행"),
+    ("Open Safety settings", "안전 설정 열기"),
+    // The Dangerous-nodes hint is honest about this version (step 7-2); the
+    // old React hint ("each one needs a second confirmation") stays for parity.
+    (
+        "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
+        "기본적으로 비활성화됩니다. 이 버전은 이러한 노드를 차단하며 허용되더라도 실행할 수 없습니다.",
+    ),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -788,9 +827,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 68 iced-only additions.
+        // 225 entries in index.ts, plus the 80 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 68);
+        assert_eq!(KO.len(), TS_TABLE.len() + 80);
     }
 
     #[test]
@@ -867,6 +906,19 @@ mod tests {
             "Choose how many matching rules run for each file.",
             "How many files are processed at the same time.",
             "Retry a failed run once, automatically.",
+            // Confirm-before-run and the safety/confirmation reasons (7-2).
+            "A rule would write to {subject}, outside the allowed folders. Add it in Settings > Safety.",
+            "The '{subject}' node is dangerous and is not allowed. Enable it in Settings > Safety.",
+            "The '{subject}' node is allowed, but this version cannot run it yet.",
+            "The confirmation was declined: the rule would have written to {subject}.",
+            "The rule would write to {subject}, a system folder, but this client cannot ask. Turn off 'system_folders' in Settings > Safety.",
+            "Confirmation needed",
+            "A rule would write to a system folder. Nothing is written until you confirm.",
+            "This drop has {count} files. Ingest all of them?",
+            "Rule",
+            "Run",
+            "Open Safety settings",
+            "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),
