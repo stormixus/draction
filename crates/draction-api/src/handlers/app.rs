@@ -37,6 +37,7 @@ mod tests {
             undo_stack: Arc::new(Mutex::new(UndoStack::new())),
             watcher_flag: Arc::new(Mutex::new(None)),
             watcher_tx: Arc::new(Mutex::new(None)),
+            retry_handler: None,
         }
     }
 

@@ -157,21 +157,46 @@ impl DractionRuntime {
         // Channel bridge: watcher handlers send paths here, runtime consumes them
         let (watcher_tx, mut watcher_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
 
+        // Build the runtime first so the retry handler can capture it. The
+        // `api_port` is a placeholder until the server binds below; the retry
+        // path never reads it, so the handler's clone may keep the placeholder.
+        let mut runtime = Self {
+            base_dir,
+            api_port: 0,
+            db,
+            event_bus,
+            undo_stack,
+            auth_token,
+            auth_token_cell: auth_token_cell.clone(),
+            lock_file,
+        };
+
+        // The single retry entry point (step 7-1b). The closure captures a
+        // runtime clone; `DractionRuntime` never references `AppState`, so the
+        // handler -> runtime edge is one-way and cannot form a reference cycle.
+        let handler_runtime = runtime.clone();
+        let retry_handler: draction_api::state::RetryHandler = Arc::new(move |run_id: String| {
+            let runtime = handler_runtime.clone();
+            Box::pin(async move { runtime.retry_run_typed(&run_id).await })
+        });
+
         let state = AppState {
-            db: db.clone(),
-            base_dir: base_dir.clone(),
-            auth_token: auth_token_cell.clone(),
-            event_bus: event_bus.clone(),
-            undo_stack: undo_stack.clone(),
+            db: runtime.db.clone(),
+            base_dir: runtime.base_dir.clone(),
+            auth_token: runtime.auth_token_cell.clone(),
+            event_bus: runtime.event_bus.clone(),
+            undo_stack: runtime.undo_stack.clone(),
             watcher_flag: Arc::new(Mutex::new(None)),
             watcher_tx: Arc::new(Mutex::new(Some(watcher_tx))),
+            retry_handler: Some(retry_handler),
         };
 
         let api_port = draction_api::start_server(start_port, state).await?;
+        runtime.api_port = api_port;
 
         // The lifecycle state file: a second instance reads the port from it
         // to hand over (see `single_instance`).
-        let state_path = base_dir.join("state.json");
+        let state_path = runtime.base_dir.join("state.json");
         let lifecycle_state = draction_lifecycle::state_file::AppState {
             pid: std::process::id(),
             port: api_port,
@@ -180,18 +205,7 @@ impl DractionRuntime {
         draction_lifecycle::state_file::write_state(&state_path, &lifecycle_state)
             .with_context(|| format!("Write state file at {}", state_path.display()))?;
 
-        // Build runtime and spawn the watcher path consumer
-        let runtime = Self {
-            base_dir,
-            api_port,
-            db,
-            event_bus,
-            undo_stack,
-            auth_token,
-            auth_token_cell,
-            lock_file,
-        };
-
+        // Spawn the watcher path consumer
         let consumer_runtime = runtime.clone();
         tokio::spawn(async move {
             while let Some(paths) = watcher_rx.recv().await {

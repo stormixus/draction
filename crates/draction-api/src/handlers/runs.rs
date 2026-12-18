@@ -4,13 +4,10 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use chrono::Utc;
-use draction_domain::workflow::Workflow;
-use draction_engine::workflow_engine::WorkflowEngine;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::state::AppState;
+use crate::state::{AppState, RetryError};
 
 fn err(status: StatusCode, code: &str, message: &str) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(json!({ "error": { "code": code, "message": message } })))
@@ -54,102 +51,195 @@ pub async fn get_one(
     }
 }
 
+/// `POST /api/v1/runs/{id}/retry`: re-run a failed workflow as a NEW run.
+///
+/// The workflow is never executed here. `draction-api` cannot reach
+/// `DractionRuntime::execute_run` (the safety gate and parameter expansion live
+/// in app-core), so the runtime installs a [`RetryHandler`] in `AppState`
+/// during bootstrap and this handler only delegates to it. With no handler
+/// installed the endpoint answers 503 rather than running anything ungated.
 pub async fn retry(
     Path(id): Path<String>,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    let run = match state.db.get_run(&id) {
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response(),
-        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Run not found").into_response(),
-        Ok(Some(run)) => run,
+    let Some(handler) = state.retry_handler.clone() else {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Retry is not available: no runtime handler is installed",
+        )
+            .into_response();
     };
 
-    if run.status != "failed" {
-        return err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Only failed runs can be retried").into_response();
-    }
-
-    let event = match state.db.get_event(&run.event_id) {
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response(),
-        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Event not found").into_response(),
-        Ok(Some(evt)) => evt,
-    };
-
-    let files: Vec<serde_json::Value> = match serde_json::from_str(&event.files_json) {
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Invalid files payload").into_response(),
-        Ok(f) => f,
-    };
-    let work_dir = match files.first().and_then(|f| f.get("path")).and_then(|p| p.as_str()) {
-        Some(path) => path.to_string(),
-        None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "No file path in event").into_response(),
-    };
-
-    let workflows_path = state.base_dir.join("workflows.json");
-    let data = match tokio::fs::read_to_string(&workflows_path).await {
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Failed to read workflows").into_response(),
-        Ok(d) => d,
-    };
-    let workflows: Vec<Workflow> = match serde_json::from_str(&data) {
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Invalid workflows data").into_response(),
-        Ok(w) => w,
-    };
-
-    let workflow = match workflows.iter().find(|wf| wf.id == run.workflow_id) {
-        Some(wf) => wf.clone(),
-        None => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Workflow not found").into_response(),
-    };
-
-    if let Err(e) = state.db.update_run_status(&id, "running", None, None, None) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response();
-    }
-
-    let registry = draction_engine::default_registry();
-    let engine = WorkflowEngine::new(registry);
-
-    match engine.execute(&id, &run.event_id, &workflow, &work_dir).await {
-        Ok(artifacts) => {
-            let payload: Vec<serde_json::Value> = artifacts
-                .iter()
-                .map(|a| {
-                    json!({
-                        "kind": a.kind,
-                        "path": a.path,
-                        "url": a.url,
-                    })
-                })
-                .collect();
-            let now = Utc::now().to_rfc3339();
-            let artifacts_json = match serde_json::to_string(&payload) {
-                Ok(s) => s,
-                Err(e) => {
-                    return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response()
-                }
-            };
-            if let Err(e) = state.db.update_run_status(&id, "completed", Some(&now), None, Some(&artifacts_json)) {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response();
+    match handler(id).await {
+        Ok(new_run_id) => match state.db.get_run(&new_run_id) {
+            Ok(Some(run)) => (StatusCode::OK, Json(json!(run))).into_response(),
+            Ok(None) => {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                    "Run not found after retry",
+                )
+                    .into_response()
             }
+            Err(e) => {
+                err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response()
+            }
+        },
+        Err(RetryError::NotFound(m)) => err(StatusCode::NOT_FOUND, "NOT_FOUND", &m).into_response(),
+        Err(RetryError::BadRequest(m)) => err(StatusCode::BAD_REQUEST, "BAD_REQUEST", &m).into_response(),
+        Err(RetryError::Internal(m)) => {
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &m).into_response()
         }
-        Err(error) => {
-            let error_payload = json!({
-                "code": "WORKFLOW_ERROR",
-                "message": error.to_string(),
-                "retryable": true,
-            });
-            let now = Utc::now().to_rfc3339();
-            if let Err(e) = state.db.update_run_status(
-                &id,
-                "failed",
-                Some(&now),
-                Some(&error_payload.to_string()),
-                Some("[]"),
-            ) {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response();
-            }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use draction_db::DractionDb;
+    use draction_events::EventBus;
+    use draction_inbox::undo::UndoStack;
+    use std::sync::{Arc, Mutex, RwLock};
+    use tower::ServiceExt;
+
+    use crate::router::build_router;
+    use crate::state::RetryHandler;
+
+    fn test_state(base: &std::path::Path) -> AppState {
+        AppState {
+            db: Arc::new(DractionDb::open(&base.join("draction.db")).unwrap()),
+            base_dir: base.to_path_buf(),
+            auth_token: Arc::new(RwLock::new("test-token".to_string())),
+            event_bus: Arc::new(EventBus::new(8)),
+            undo_stack: Arc::new(Mutex::new(UndoStack::new())),
+            watcher_flag: Arc::new(Mutex::new(None)),
+            watcher_tx: Arc::new(Mutex::new(None)),
+            retry_handler: None,
         }
     }
 
-    match state.db.get_run(&id) {
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", &e.to_string()).into_response(),
-        Ok(Some(run)) => (StatusCode::OK, Json(json!(run))).into_response(),
-        Ok(None) => err(StatusCode::NOT_FOUND, "NOT_FOUND", "Run not found after retry").into_response(),
+    /// With no runtime handler installed the endpoint answers 503 and runs
+    /// nothing (step 7-1a).
+    #[tokio::test]
+    async fn retry_returns_503_when_no_handler_is_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = build_router(test_state(tmp.path()));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs/run_x/retry")
+                    .header("authorization", "Bearer test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// With a handler installed the endpoint delegates to it and returns the
+    /// new run as JSON; the engine never runs in this crate (step 7-1a).
+    #[tokio::test]
+    async fn retry_delegates_to_the_installed_handler() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+
+        // The "new" run the mock handler will report.
+        state
+            .db
+            .insert_run(
+                "run_new",
+                "evt_1",
+                "rule_1",
+                "wf_1",
+                "completed",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+
+        // A mock handler that records the requested id and returns the new id.
+        let seen = Arc::new(Mutex::new(None));
+        let seen_clone = seen.clone();
+        let handler: RetryHandler = Arc::new(move |run_id: String| {
+            let seen = seen_clone.clone();
+            Box::pin(async move {
+                *seen.lock().unwrap() = Some(run_id);
+                Ok("run_new".to_string())
+            })
+        });
+        state.retry_handler = Some(handler);
+
+        let app = build_router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs/run_old/retry")
+                    .header("authorization", "Bearer test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // The handler was called with the requested run id.
+        assert_eq!(*seen.lock().unwrap(), Some("run_old".to_string()));
+
+        // The response body is the new run.
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["id"], "run_new");
+        assert_eq!(json["status"], "completed");
+    }
+
+    /// A handler that reports a missing run maps to 404, a bad request to 400.
+    #[tokio::test]
+    async fn retry_maps_handler_errors_to_status_codes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+
+        let handler: RetryHandler = Arc::new(|_run_id: String| {
+            Box::pin(async move { Err(RetryError::NotFound("Run not found".to_string())) })
+        });
+        state.retry_handler = Some(handler);
+        let app = build_router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs/run_x/retry")
+                    .header("authorization", "Bearer test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let handler: RetryHandler = Arc::new(|_run_id: String| {
+            Box::pin(async move { Err(RetryError::BadRequest("Only failed runs".to_string())) })
+        });
+        state.retry_handler = Some(handler);
+        let app = build_router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs/run_x/retry")
+                    .header("authorization", "Bearer test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

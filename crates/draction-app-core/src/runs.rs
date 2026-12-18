@@ -131,21 +131,57 @@ impl DractionRuntime {
             }),
         });
 
+        // From here on every error path must leave the run row in a terminal
+        // state (step 7-1f): a failure between insert_run("running") and the
+        // result is recorded as a failed run, never left "running".
+        match self
+            .run_workflow(run_id, event_id, rule, workflow, work_dir)
+            .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(e) => {
+                let error_payload = json!({
+                    "code": "WORKFLOW_ERROR",
+                    "message": e.to_string(),
+                    "retryable": false,
+                });
+                self.record_failed_run(run_id, event_id, rule, workflow, error_payload, false)
+            }
+        }
+    }
+
+    /// The body of [`execute_run`](Self::execute_run) after the run row is
+    /// inserted: expand parameters, run the safety gate, execute the workflow.
+    /// Any `Err` returned here is turned into a failed run by the caller.
+    async fn run_workflow(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        work_dir: &Path,
+    ) -> Result<RunOutcome> {
         let expanded = expand_workflow_params(&self.base_dir, workflow);
 
         // Safety gate (step 7-1): read the current settings and check every
         // node before any of them runs, so a blocked workflow changes nothing.
         let settings = self.load_settings().await?;
         let scopes = safety::build_scope_set(self, &settings).await;
-        if let Some(block) = safety::check_workflow(&expanded, work_dir, &settings, &scopes) {
-            return self.record_failed_run(
-                run_id,
-                event_id,
-                rule,
-                workflow,
-                block.error_payload(),
-                true,
-            );
+        match safety::check_workflow(&expanded, work_dir, &settings, &scopes) {
+            Ok(Some(block)) => {
+                return self.record_failed_run(
+                    run_id,
+                    event_id,
+                    rule,
+                    workflow,
+                    block.error_payload(),
+                    true,
+                );
+            }
+            Ok(None) => {}
+            // A node could not state its write targets: fail the run before
+            // any node runs (step 7-1e).
+            Err(e) => return Err(e),
         }
 
         let registry = draction_engine::default_registry();
@@ -270,39 +306,58 @@ impl DractionRuntime {
     ///
     /// Returns the new run id. Only `failed` runs are retryable.
     pub async fn retry_run(&self, run_id: &str) -> Result<String> {
+        self.retry_run_typed(run_id).await.map_err(anyhow::Error::new)
+    }
+
+    /// [`retry_run`](Self::retry_run) with a typed error the HTTP retry handler
+    /// can map to a status code. This is the single retry path: it goes through
+    /// [`execute_run`](Self::execute_run), so the safety gate and parameter
+    /// expansion always run.
+    pub async fn retry_run_typed(
+        &self,
+        run_id: &str,
+    ) -> std::result::Result<String, draction_api::state::RetryError> {
+        use draction_api::state::RetryError as E;
+
         let run = self
             .db
-            .get_run(run_id)?
-            .ok_or_else(|| anyhow::anyhow!("Run not found: {run_id}"))?;
+            .get_run(run_id)
+            .map_err(|e| E::Internal(e.to_string()))?
+            .ok_or_else(|| E::NotFound(format!("Run not found: {run_id}")))?;
 
         if run.status != "failed" {
-            anyhow::bail!("Only failed runs can be retried (status: {})", run.status);
+            return Err(E::BadRequest(format!(
+                "Only failed runs can be retried (status: {})",
+                run.status
+            )));
         }
 
         let event = self
             .db
-            .get_event(&run.event_id)?
-            .ok_or_else(|| anyhow::anyhow!("Event not found: {}", run.event_id))?;
+            .get_event(&run.event_id)
+            .map_err(|e| E::Internal(e.to_string()))?
+            .ok_or_else(|| E::NotFound(format!("Event not found: {}", run.event_id)))?;
 
         let work_dir = event_file_path(&event.files_json)
             .map(|raw| expand_path(&self.base_dir, &raw))
-            .ok_or_else(|| anyhow::anyhow!("Event carries no file path"))?;
+            .ok_or_else(|| E::Internal("Event carries no file path".to_string()))?;
 
         if !work_dir.exists() {
-            anyhow::bail!(
+            return Err(E::BadRequest(format!(
                 "Cannot retry: file no longer exists: {}",
                 work_dir.to_string_lossy()
-            );
+            )));
         }
 
-        let workflows = ensure_workflows(&self.base_dir).await?;
+        let workflows =
+            ensure_workflows(&self.base_dir).await.map_err(|e| E::Internal(e.to_string()))?;
         let workflow = workflows
             .iter()
             .find(|wf| wf.id == run.workflow_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Workflow not found: {}", run.workflow_id))?;
+            .ok_or_else(|| E::NotFound(format!("Workflow not found: {}", run.workflow_id)))?;
 
-        let rules = ensure_rules(&self.base_dir).await?;
+        let rules = ensure_rules(&self.base_dir).await.map_err(|e| E::Internal(e.to_string()))?;
         let rule = rules
             .iter()
             .find(|r| r.id == run.rule_id)
@@ -324,9 +379,12 @@ impl DractionRuntime {
         let new_run_id = ids::new_run_id();
         let outcome = self
             .execute_run(&new_run_id, &run.event_id, &rule, &workflow, &work_dir)
-            .await?;
+            .await
+            .map_err(|e| E::Internal(e.to_string()))?;
 
-        outcome.run_id.ok_or_else(|| anyhow::anyhow!("Retry produced no run"))
+        outcome
+            .run_id
+            .ok_or_else(|| E::Internal("Retry produced no run".to_string()))
     }
 
     /// Runs joined with their event's file name/path and the matched rule's name.

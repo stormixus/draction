@@ -6,7 +6,7 @@ use draction_app_core::store;
 use draction_db::DractionDb;
 use draction_domain::rule::{Condition, GroupMode, Op, Rule, ThenAction};
 use draction_domain::settings::Settings;
-use draction_domain::workflow::{Workflow, WorkflowNode};
+use draction_domain::workflow::{Edge, EdgeType, Workflow, WorkflowNode};
 use draction_events::EventBus;
 use draction_inbox::undo::UndoStack;
 use serde_json::{Value, json};
@@ -447,4 +447,85 @@ async fn all_matches_continues_after_a_safety_block() {
         base.join("Work").join("note.txt").exists(),
         "the allowed rule must still move the file"
     );
+}
+
+/// Step 7-1e: a node that cannot state its write targets (`write_targets`
+/// error) fails the run in the preflight, before any node runs. The move node
+/// before the broken copy node must therefore not move the file.
+#[tokio::test]
+async fn a_write_targets_error_fails_the_run_before_any_node_runs() {
+    let (_tmp, runtime, base) = scoped_runtime(&["~/Draction/Work"]);
+    let src = inbox_file(&base, "note.txt");
+    let dest = base.join("Work");
+
+    // move (valid dest) then copy (no dest -> write_targets error).
+    let wf = Workflow {
+        id: "wf_test".to_string(),
+        name: "test".to_string(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n1".to_string(),
+                node_type: "move".to_string(),
+                params: json!({ "dest": dest.to_string_lossy() }),
+            },
+            WorkflowNode {
+                id: "n2".to_string(),
+                node_type: "copy".to_string(),
+                params: json!({}),
+            },
+        ],
+        edges: vec![Edge {
+            from: "n1".to_string(),
+            to: "n2".to_string(),
+            edge_type: EdgeType::default(),
+        }],
+    };
+
+    let outcome = runtime
+        .execute_run("r1", "e1", &test_rule(), &wf, &src)
+        .await
+        .unwrap();
+    assert!(outcome.failed);
+    assert!(
+        !outcome.safety_blocked,
+        "a write_targets error is an ordinary workflow error, not a safety block"
+    );
+
+    // The move node must NOT have run: the file is still in the inbox.
+    assert!(
+        src.exists(),
+        "the move node must not run when a later node fails preflight"
+    );
+    assert!(
+        !dest.join("note.txt").exists(),
+        "nothing may be written to the destination"
+    );
+}
+
+/// Step 7-1f: a failure between `insert_run("running")` and the result must not
+/// leave the run row in "running". A `write_targets` error in the preflight is
+/// such a failure.
+#[tokio::test]
+async fn a_failure_between_insert_and_result_leaves_no_running_row() {
+    let (_tmp, runtime, base) = scoped_runtime(&["~/Draction/Work"]);
+    let src = inbox_file(&base, "note.txt");
+
+    // A move node with no dest: write_targets errors in the preflight.
+    let wf = node_workflow("move", json!({}));
+
+    let outcome = runtime
+        .execute_run("r1", "e1", &test_rule(), &wf, &src)
+        .await
+        .unwrap();
+    assert!(outcome.failed);
+
+    // No run row may be left "running".
+    let running = runtime.db.list_runs(Some("running"), 100, 0).unwrap();
+    assert!(
+        running.is_empty(),
+        "a failed run must not be left 'running': {:?}",
+        running
+    );
+    let run = runtime.db.get_run("r1").unwrap().unwrap();
+    assert_eq!(run.status, "failed");
 }

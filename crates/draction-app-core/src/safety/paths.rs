@@ -1,10 +1,11 @@
-//! Path-scope resolution and comparison for the safety gate (step 7-1b).
+//! Path-scope resolution and comparison for the safety gate (step 7-1).
 //!
 //! A write target is allowed when it is inside (or equal to) one of the
-//! resolved scopes. Comparison is component-wise (never a string prefix), on
-//! paths whose nearest existing ancestor is canonicalized, so symlinks, `..`,
-//! `/var` vs `/private/var` and case differences on case-insensitive volumes
-//! cannot escape a scope.
+//! resolved scopes. Comparison is component-wise (never a string prefix) and
+//! exact, on paths whose nearest existing ancestor is canonicalized, so
+//! symlinks, `..` and `/var` vs `/private/var` cannot escape a scope. A target
+//! that cannot be resolved safely — a dangling symlink, a resolution error, or
+//! a path that does not settle — is **not allowed**.
 
 use draction_domain::settings::Settings;
 use std::path::{Component, Path, PathBuf};
@@ -13,18 +14,22 @@ use crate::ingest;
 use crate::store;
 use crate::DractionRuntime;
 
+/// How many resolution rounds a path may need before it is treated as
+/// unresolvable. Real paths settle in two or three rounds; the limit only
+/// catches pathological symlink chains.
+const RESOLVE_LIMIT: usize = 8;
+
 /// The resolved set of allowed write locations for one run.
 #[derive(Clone)]
 pub struct ScopeSet {
     scopes: Vec<PathBuf>,
-    case_insensitive: bool,
 }
 
 impl ScopeSet {
     /// Build a scope set from already-resolved absolute paths. Test helper and
     /// the production path both funnel through here.
-    pub fn new(scopes: Vec<PathBuf>, case_insensitive: bool) -> Self {
-        Self { scopes, case_insensitive }
+    pub fn new(scopes: Vec<PathBuf>) -> Self {
+        Self { scopes }
     }
 
     /// True when `target` is inside (or equal to) one of the allowed scopes.
@@ -33,8 +38,13 @@ impl ScopeSet {
     }
 
     fn is_inside(&self, target: &Path, scope: &Path) -> bool {
-        let t = resolve_for_compare(target);
-        let s = resolve_for_compare(scope);
+        // An unresolvable target or scope is never allowed.
+        let Some(t) = resolve_for_compare(target) else {
+            return false;
+        };
+        let Some(s) = resolve_for_compare(scope) else {
+            return false;
+        };
         let t_comps: Vec<Component> = t.components().collect();
         let s_comps: Vec<Component> = s.components().collect();
         if t_comps.len() < s_comps.len() {
@@ -43,20 +53,18 @@ impl ScopeSet {
         s_comps
             .iter()
             .zip(t_comps.iter())
-            .all(|(sc, tc)| self.components_equal(sc, tc))
+            .all(|(sc, tc)| components_equal(sc, tc))
     }
+}
 
-    fn components_equal(&self, a: &Component, b: &Component) -> bool {
-        match (component_str(a), component_str(b)) {
-            (Some(a), Some(b)) => {
-                if self.case_insensitive {
-                    a.to_lowercase() == b.to_lowercase()
-                } else {
-                    a == b
-                }
-            }
-            _ => false,
-        }
+/// Exact component comparison. `canonicalize` already restored the real case of
+/// every existing part, so a remaining case difference is either a real
+/// difference (blocked) or in a part that does not exist yet (also blocked —
+/// the safe side).
+fn components_equal(a: &Component, b: &Component) -> bool {
+    match (component_str(a), component_str(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -68,27 +76,50 @@ fn component_str(c: &Component) -> Option<String> {
     }
 }
 
-/// Canonicalize the nearest existing ancestor of `path` and rejoin the
-/// remaining components, so symlinks, `..`, `/var` vs `/private/var` and case
-/// differences on case-insensitive volumes are resolved before comparison.
-pub fn resolve_for_compare(path: &Path) -> PathBuf {
-    if let Ok(c) = path.canonicalize() {
-        return c;
-    }
-    // Walk up to the nearest existing ancestor.
-    let mut anc = path;
-    while !anc.exists() {
-        match anc.parent() {
-            Some(p) => anc = p,
-            None => return path.to_path_buf(),
+/// Resolve `path` for scope comparison, or `None` when it cannot be resolved
+/// safely (which the caller treats as "not allowed").
+///
+/// The nearest existing ancestor is canonicalized and the remaining tail is
+/// rejoined and normalized lexically. That lexical normalization can re-expose
+/// a symlink hidden behind a `..` — the `<scope>/missing/../link/x` attack,
+/// where `<scope>/link` points outside — so the whole resolution is repeated
+/// until the path stops changing. A dangling symlink, any resolution error, or
+/// exceeding [`RESOLVE_LIMIT`] rounds all yield `None`.
+pub fn resolve_for_compare(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..RESOLVE_LIMIT {
+        // A path that canonicalizes in full is already resolved.
+        if let Ok(c) = current.canonicalize() {
+            return Some(c);
         }
+        let anc = nearest_existing_ancestor(&current)?;
+        let canon = anc.canonicalize().ok()?;
+        let tail = current.strip_prefix(&anc).ok()?;
+        let next = normalize_lexical(&canon.join(tail));
+        if next == current {
+            // Settled: the existing prefix is canonical and the tail is
+            // lexical. Hand it back for the component comparison.
+            return Some(next);
+        }
+        current = next;
     }
-    match anc.canonicalize() {
-        Ok(canon) => match path.strip_prefix(anc) {
-            Ok(tail) => normalize_lexical(&canon.join(tail)),
-            Err(_) => path.to_path_buf(),
-        },
-        Err(_) => path.to_path_buf(),
+    None
+}
+
+/// The nearest existing ancestor of `path`, or `None` when there is none or a
+/// dangling symlink blocks the way. A dangling symlink (`exists()` false but
+/// `symlink_metadata()` ok) is an escape we cannot resolve, so it is not
+/// allowed.
+fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut anc = path.to_path_buf();
+    loop {
+        if anc.exists() {
+            return Some(anc);
+        }
+        if anc.symlink_metadata().is_ok() {
+            return None; // dangling symlink
+        }
+        anc = anc.parent()?.to_path_buf();
     }
 }
 
@@ -118,31 +149,6 @@ pub fn normalize_lexical(path: &Path) -> PathBuf {
     result
 }
 
-/// True when newly created files in `dir` are visible under a differently
-/// cased name (a case-insensitive volume, the macOS default).
-fn volume_is_case_insensitive(dir: &Path) -> bool {
-    let name = format!(".draction-case-probe-{}", uuid::Uuid::new_v4().simple());
-    let probe = dir.join(&name);
-    match std::fs::OpenOptions::new().create_new(true).write(true).open(&probe) {
-        Ok(_) => {
-            let flipped: String = name
-                .chars()
-                .map(|c| {
-                    if c.is_lowercase() {
-                        c.to_uppercase().next().unwrap_or(c)
-                    } else {
-                        c.to_lowercase().next().unwrap_or(c)
-                    }
-                })
-                .collect();
-            let visible = dir.join(flipped).exists();
-            let _ = std::fs::remove_file(&probe);
-            visible
-        }
-        Err(_) => false,
-    }
-}
-
 /// Resolve the allowed scopes for one run: the active Inbox root (always
 /// allowed) plus every absolute, non-empty `allowed_path_scopes` entry,
 /// expanded against the base dir. Relative scopes are ignored.
@@ -160,8 +166,7 @@ pub async fn build_scope_set(runtime: &DractionRuntime, settings: &Settings) -> 
         }
         scopes.push(expanded);
     }
-    let case_insensitive = volume_is_case_insensitive(&runtime.base_dir);
-    ScopeSet::new(scopes, case_insensitive)
+    ScopeSet::new(scopes)
 }
 
 #[cfg(test)]
@@ -169,7 +174,7 @@ mod tests {
     use super::*;
 
     fn set(paths: &[&Path]) -> ScopeSet {
-        ScopeSet::new(paths.iter().map(|p| p.to_path_buf()).collect(), false)
+        ScopeSet::new(paths.iter().map(|p| p.to_path_buf()).collect())
     }
 
     #[test]
@@ -246,6 +251,68 @@ mod tests {
         }
     }
 
+    /// The step 7-1b attack: a `..` in the middle hides a symlink that only
+    /// appears after lexical normalization. `<scope>/missing/../link/x`
+    /// normalizes to `<scope>/link/x`, and `<scope>/link` points outside, so
+    /// the write would land outside the scope even though the raw path looks
+    /// inside. Resolution must repeat until the symlink is resolved.
+    #[cfg(unix)]
+    #[test]
+    fn a_dot_dot_hiding_a_symlink_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = dir.path().join("Work");
+        let outside = dir.path().join("Outside");
+        std::fs::create_dir(&scope).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, scope.join("link")).unwrap();
+        let scopes = set(&[scope.as_path()]);
+
+        // `missing` does not exist, so the raw path cannot canonicalize; the
+        // `..` cancels lexically and exposes `link`.
+        let attack = scope.join("missing").join("..").join("link").join("x");
+        assert!(
+            !scopes.contains(&attack),
+            "a symlink exposed by .. normalization must not be allowed"
+        );
+    }
+
+    /// A dangling symlink inside the scope is an unresolvable escape and must
+    /// be treated as not allowed.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_not_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = dir.path().join("Work");
+        std::fs::create_dir(&scope).unwrap();
+        let ghost = dir.path().join("Ghost"); // target that is never created
+        std::os::unix::fs::symlink(&ghost, scope.join("dangle")).unwrap();
+        let scopes = set(&[scope.as_path()]);
+
+        assert!(
+            resolve_for_compare(&scope.join("dangle")).is_none(),
+            "a dangling symlink must not resolve"
+        );
+        assert!(
+            !scopes.contains(&scope.join("dangle").join("file.txt")),
+            "a write through a dangling symlink must not be allowed"
+        );
+    }
+
+    /// A path that cannot be resolved yields `None` (not allowed) rather than
+    /// the raw path the old implementation returned. A relative path with no
+    /// existing ancestor climbs above the root during the walk and cannot be
+    /// resolved.
+    #[test]
+    fn an_unresolvable_path_is_none() {
+        let p = Path::new(".draction-no-such-dir-xyz")
+            .join("sub")
+            .join("x");
+        assert!(
+            resolve_for_compare(&p).is_none(),
+            "an unresolvable path must be None, not the raw path"
+        );
+    }
+
     #[test]
     fn an_empty_scope_list_contains_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -270,26 +337,45 @@ mod tests {
         );
     }
 
+    /// `canonicalize` returns the real on-disk case of an existing part, so a
+    /// target that differs only in case still resolves to the scope. This test
+    /// is skipped on case-sensitive volumes, where the flipped name is a
+    /// different (missing) path.
     #[test]
-    fn case_insensitive_comparison_folds_case() {
-        // The flag only matters for components canonicalize cannot resolve
-        // (a not-yet-existing tail), so compare a scope and a target whose
-        // missing tails differ only in case.
+    fn canonicalize_restores_the_real_case_of_existing_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("Work");
+        std::fs::create_dir(&real).unwrap();
+
+        let flipped = dir.path().join("wORK");
+        if !flipped.exists() {
+            // Case-sensitive volume: nothing to canonicalize, skip.
+            return;
+        }
+        // Case-insensitive volume: canonicalize must return the real case.
+        let canon = std::fs::canonicalize(&flipped).unwrap();
+        assert_eq!(canon, std::fs::canonicalize(&real).unwrap());
+        assert!(
+            canon.to_string_lossy().ends_with("Work"),
+            "canonicalize must return the real case, got {}",
+            canon.display()
+        );
+    }
+
+    /// A scope target whose not-yet-existing tail differs only in case from
+    /// the scope is blocked: exact component comparison cannot fold the case,
+    /// which is the safe side.
+    #[test]
+    fn case_difference_in_a_missing_part_is_blocked() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("Work")).unwrap();
-        let scope = dir.path().join("Work").join("New");
+        let scope = dir.path().join("Work").join("New"); // does not exist
         let target = dir.path().join("Work").join("new").join("file.txt");
 
-        let ci = ScopeSet::new(vec![scope.clone()], true);
-        let cs = ScopeSet::new(vec![scope], false);
-
+        let scopes = set(&[scope.as_path()]);
         assert!(
-            ci.contains(&target),
-            "a case-insensitive volume folds the case difference"
-        );
-        assert!(
-            !cs.contains(&target),
-            "a case-sensitive volume keeps New and new apart"
+            !scopes.contains(&target),
+            "a case difference in a missing part must be blocked"
         );
     }
 }

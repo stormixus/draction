@@ -284,6 +284,13 @@ mod tests {
         fn kind(&self) -> &'static str {
             self.kind
         }
+        fn write_targets(
+            &self,
+            _ctx: &NodeContext,
+            _params: &Value,
+        ) -> Result<Vec<std::path::PathBuf>> {
+            Ok(Vec::new())
+        }
         async fn execute(&self, ctx: &NodeContext, _params: Value) -> Result<NodeOutput> {
             self.log.lock().unwrap().push(format!("{}:{}", self.kind, ctx.run_id));
             if self.fail {
@@ -492,6 +499,13 @@ mod tests {
         impl NodeExecutor for DelayedNode {
             fn kind(&self) -> &'static str {
                 self.kind
+            }
+            fn write_targets(
+                &self,
+                _ctx: &NodeContext,
+                _params: &Value,
+            ) -> Result<Vec<std::path::PathBuf>> {
+                Ok(Vec::new())
             }
             async fn execute(
                 &self,
