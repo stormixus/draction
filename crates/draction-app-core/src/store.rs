@@ -70,6 +70,10 @@ pub fn settings_path(base: &Path) -> PathBuf {
 }
 
 /// Load rules, seeding the built-in defaults on first run.
+///
+/// A file that exists but cannot be parsed (empty, broken or half written)
+/// must not brick the app: the built-in defaults are used instead and the
+/// unreadable file is left untouched so the user's data is not destroyed.
 pub async fn ensure_rules(base: &Path) -> Result<Vec<Rule>> {
     let path = rules_path(base);
     if !path.exists() {
@@ -79,10 +83,23 @@ pub async fn ensure_rules(base: &Path) -> Result<Vec<Rule>> {
     }
 
     let data = tokio::fs::read_to_string(&path).await?;
-    Ok(serde_json::from_str(&data)?)
+    match serde_json::from_str(&data) {
+        Ok(rules) => Ok(rules),
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "rules.json is unreadable; falling back to the default rules"
+            );
+            Ok(default_rules())
+        }
+    }
 }
 
 /// Load workflows, seeding the built-in defaults on first run.
+///
+/// Like [`ensure_rules`], an unreadable file falls back to the defaults
+/// instead of failing, and the file is left untouched.
 pub async fn ensure_workflows(base: &Path) -> Result<Vec<Workflow>> {
     let path = workflows_path(base);
     if !path.exists() {
@@ -92,7 +109,17 @@ pub async fn ensure_workflows(base: &Path) -> Result<Vec<Workflow>> {
     }
 
     let data = tokio::fs::read_to_string(&path).await?;
-    Ok(serde_json::from_str(&data)?)
+    match serde_json::from_str(&data) {
+        Ok(workflows) => Ok(workflows),
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "workflows.json is unreadable; falling back to the default workflows"
+            );
+            Ok(default_workflows())
+        }
+    }
 }
 
 /// Write `rules` to rules.json through a temp file + rename so a crash cannot

@@ -26,6 +26,12 @@ pub mod free_name {
         }
     }
 
+    /// The POSIX NAME_MAX: the longest single file-name component on the
+    /// filesystems Draction targets. A candidate name longer than this is
+    /// truncated before the reservation so a collision suffix still fits
+    /// instead of failing with ENAMETOOLONG.
+    pub const NAME_MAX: usize = 255;
+
     /// Split `file_name` into (stem, extension) the way `name_N.ext` needs it.
     pub fn split_name(file_name: &str) -> (&str, Option<&str>) {
         match file_name.rfind('.') {
@@ -34,22 +40,50 @@ pub mod free_name {
         }
     }
 
+    /// Cut `text` to at most `max_bytes` bytes without splitting a UTF-8
+    /// character.
+    fn truncate_to_boundary(text: &str, max_bytes: usize) -> &str {
+        if text.len() <= max_bytes {
+            return text;
+        }
+        let mut end = max_bytes.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    }
+
+    /// Build a candidate name from `file_name` and `suffix` (e.g. `_1` or a
+    /// timestamp), truncated so the whole name fits within [`NAME_MAX`] bytes.
+    /// The extension is preserved; the stem is cut at a UTF-8 character
+    /// boundary when it has to give room, so a multi-byte name is never split
+    /// mid-character.
+    pub fn fit_name(file_name: &str, suffix: &str) -> String {
+        let (stem, ext) = split_name(file_name);
+        let ext_part = match ext {
+            Some(e) => format!(".{e}"),
+            None => String::new(),
+        };
+        let max_stem = NAME_MAX.saturating_sub(suffix.len() + ext_part.len());
+        let stem = truncate_to_boundary(stem, max_stem);
+        format!("{stem}{suffix}{ext_part}")
+    }
+
     /// Atomically reserve a free name in `dir` starting from `file_name`.
     ///
-    /// Tries `file_name` first, then `name_1.ext`, `name_2.ext`, ... Returns
-    /// the reserved path. `skip_names` skips specific names (used by the
-    /// Overwrite policy so the first same-named file keeps the plain name).
+    /// Tries `file_name` first, then `name_1.ext`, `name_2.ext`, ... Every
+    /// candidate is truncated to [`NAME_MAX`] bytes so a long stem still gets a
+    /// slot. Returns the reserved path. `skip_names` skips specific names (used
+    /// by the Overwrite policy so the first same-named file keeps the plain
+    /// name).
     pub fn reserve(dir: &Path, file_name: &str, skip_names: &[&str]) -> Result<PathBuf> {
-        let (stem, ext) = split_name(file_name);
         for i in 0..1_000_000u32 {
-            let name = if i == 0 {
-                file_name.to_string()
+            let suffix = if i == 0 {
+                String::new()
             } else {
-                match ext {
-                    Some(e) => format!("{stem}_{i}.{e}"),
-                    None => format!("{stem}_{i}"),
-                }
+                format!("_{i}")
             };
+            let name = fit_name(file_name, &suffix);
             if skip_names.contains(&name.as_str()) {
                 continue;
             }
@@ -194,13 +228,9 @@ pub fn resolve_dest(inbox: &Path, src: &Path, conflict: Conflict) -> Result<Opti
                 }
             }
             let stamp = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
-            let stamped_name = {
-                let (stem, ext) = free_name::split_name(&file_name);
-                match ext {
-                    Some(e) => format!("{stem}_{stamp}.{e}"),
-                    None => format!("{stem}_{stamp}"),
-                }
-            };
+            // fit_name truncates the stem (never the timestamp) so the stamped
+            // name stays within NAME_MAX even for a very long original name.
+            let stamped_name = free_name::fit_name(&file_name, &format!("_{stamp}"));
             Ok(Some(free_name::reserve(inbox, &stamped_name, &[])?))
         }
     }
@@ -452,5 +482,56 @@ mod tests {
             resolve_inbox_dir(dir.path(), false),
             dir.path().join("Inbox")
         );
+    }
+
+    /// Step 9-6: when `rename` fails — across volumes it returns EXDEV — the
+    /// move falls back to copy + delete. A read-only destination directory
+    /// forces the rename to fail with EACCES, exercising the same fallback: the
+    /// file must land at the destination and the source must be removed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn move_falls_back_to_copy_and_delete_when_rename_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("note.txt");
+        tokio::fs::write(&src, b"payload").await.unwrap();
+
+        let inbox = dir.path().join("Inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        // Reserve the slot the way ingest does, then make the directory
+        // read-only so `rename` cannot write into it.
+        let dest = free_name::reserve(&inbox, "note.txt", &[]).unwrap();
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        place_file(&src, &dest, false).await.unwrap();
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"payload");
+        assert!(
+            !src.exists(),
+            "the source must be removed after the fallback move"
+        );
+    }
+
+    /// Step 9-6: a copy that cannot open its destination fails, and the source
+    /// is left exactly as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copy_to_a_read_only_destination_fails_and_keeps_the_source() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("note.txt");
+        tokio::fs::write(&src, b"payload").await.unwrap();
+        let dest = dir.path().join("dest.txt");
+        tokio::fs::write(&dest, b"").await.unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let result = copy_to(&src, &dest, |_done, _total| {}).await;
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(result.is_err(), "an unwritable destination must fail the copy");
+        assert_eq!(tokio::fs::read(&src).await.unwrap(), b"payload");
     }
 }

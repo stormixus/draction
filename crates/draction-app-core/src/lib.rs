@@ -503,9 +503,9 @@ async fn ingest_one(
     let event_id = ids::new_event_id();
 
     // `delete_source_after_ingest` turns the ingest into a verified move: the
-    // source only goes away once the inbox copy hashes identically.
+    // source only goes away once the inbox copy hashes identically. A zero-byte
+    // file hashes identically too, so move mode moves it like any other file.
     let delete_source = settings.delete_source_after_ingest
-        && src_size > 0
         && sha256 == draction_inbox::file_ops::compute_sha256(src).await?;
 
     let is_copy = !delete_source;
@@ -637,9 +637,18 @@ async fn collect_files(path: &Path) -> Result<Vec<PathBuf>> {
 
         while let Some(entry) = entries.next_entry().await? {
             let entry_path = entry.path();
-            if entry_path.is_dir() {
+            // `symlink_metadata` describes the entry itself and does not
+            // traverse symlinks, so a symlink to an ancestor directory is
+            // skipped instead of followed into an infinite loop.
+            let file_type = tokio::fs::symlink_metadata(&entry_path)
+                .await
+                .with_context(|| format!("Cannot stat {}", entry_path.display()))?
+                .file_type();
+            if file_type.is_symlink() {
+                continue;
+            } else if file_type.is_dir() {
                 stack.push(entry_path);
-            } else if entry_path.is_file() {
+            } else if file_type.is_file() {
                 files.push(entry_path);
             }
         }

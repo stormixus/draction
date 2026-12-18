@@ -42,6 +42,24 @@ impl NodeExecutor for RenameNode {
 
         let dest = resolve_dest(ctx, &params)?;
 
+        // Renaming onto the same path is a no-op; keep the file where it is.
+        if dest == src {
+            return Ok(NodeOutput {
+                artifacts: vec![Artifact {
+                    kind: "file".into(),
+                    path: Some(dest.to_string_lossy().into()),
+                    url: None,
+                }],
+            });
+        }
+
+        // Never clobber an existing file: reserve a free name atomically, the
+        // same way the move and copy nodes do.
+        let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = dest.file_name().unwrap_or_default().to_string_lossy();
+        let dest = draction_inbox::ingest::free_name::reserve(parent, &file_name, &[])
+            .map_err(|e| anyhow::anyhow!("rename node: cannot reserve destination: {e}"))?;
+
         tokio::fs::rename(src, &dest).await?;
 
         tracing::info!(src = %ctx.work_dir, dest = %dest.display(), "file renamed");
