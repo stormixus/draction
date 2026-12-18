@@ -1,11 +1,14 @@
-//! Tests for the pure filter logic behind the Runs pane.
+//! Tests for the Runs pane's pure helpers and its view states (step 9-8a:
+//! SQL paging, SQL counts, "load more").
 
-use draction_app_core::{RunDetail, RunSummary};
+use draction_app_core::{RunDetail, RunSummary, RunsCounts};
 
-use super::runs::{FILTERS, RUN_LIMIT, apply_filter, count_for};
+use super::runs::{FILTERS, RUN_PAGE_SIZE, count_for};
 use crate::app::RunsFilter;
+use crate::i18n::Locale;
+use crate::theme::Tokens;
 
-/// A run with a known status, used by the filter tests.
+/// A run with a known status, used by the view tests.
 fn run(id: &str, status: &str) -> RunDetail {
     RunDetail {
         summary: RunSummary {
@@ -43,50 +46,87 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_loads_the_react_limit() {
-        assert_eq!(RUN_LIMIT, 50);
+    fn the_pane_pages_by_100() {
+        assert_eq!(RUN_PAGE_SIZE, 100);
     }
 
     #[test]
-    fn all_passes_everything_through() {
-        let runs = vec![run("a", "completed"), run("b", "failed")];
-        assert_eq!(apply_filter(&runs, RunsFilter::All).len(), 2);
-        assert_eq!(count_for(&runs, RunsFilter::All), 2);
+    fn the_filter_maps_to_its_sql_status() {
+        assert_eq!(RunsFilter::All.sql_status(), None);
+        assert_eq!(RunsFilter::Completed.sql_status(), Some("completed"));
+        assert_eq!(RunsFilter::Failed.sql_status(), Some("failed"));
+        assert_eq!(RunsFilter::Running.sql_status(), Some("running"));
     }
 
     #[test]
-    fn status_filters_keep_only_matching_runs() {
-        let runs = vec![
-            run("a", "completed"),
-            run("b", "failed"),
-            run("c", "completed"),
-            run("d", "running"),
-            run("e", "queued"),
-        ];
-
-        let completed = apply_filter(&runs, RunsFilter::Completed);
-        assert_eq!(completed.len(), 2);
-        assert!(completed.iter().all(|r| r.summary.status == "completed"));
-
-        assert_eq!(count_for(&runs, RunsFilter::Failed), 1);
-        assert_eq!(count_for(&runs, RunsFilter::Running), 1);
+    fn the_pill_counts_come_from_the_sql_counts() {
+        let counts = RunsCounts {
+            all: 10,
+            completed: 6,
+            failed: 3,
+            running: 1,
+        };
+        assert_eq!(count_for(counts, RunsFilter::All), 10);
+        assert_eq!(count_for(counts, RunsFilter::Completed), 6);
+        assert_eq!(count_for(counts, RunsFilter::Failed), 3);
+        assert_eq!(count_for(counts, RunsFilter::Running), 1);
     }
 
     #[test]
-    fn an_empty_list_has_zero_counts() {
-        let runs: Vec<RunDetail> = Vec::new();
+    fn zero_counts_give_zero_badges() {
+        let counts = RunsCounts::default();
         for filter in FILTERS {
-            assert_eq!(count_for(&runs, filter), 0);
-            assert!(apply_filter(&runs, filter).is_empty());
+            assert_eq!(count_for(counts, filter), 0);
+        }
+    }
+
+    /// The view states the pane can be in, as a `RunsView`.
+    fn view_state<'a>(
+        runs: &'a [RunDetail],
+        counts: RunsCounts,
+        total: u32,
+        loading: bool,
+        loading_more: bool,
+    ) -> crate::views::runs::RunsView<'a> {
+        crate::views::runs::RunsView {
+            runs,
+            filter: RunsFilter::All,
+            counts,
+            total,
+            loading,
+            loading_more,
+            error: None,
+            retrying: None,
+            locale: Locale::Ko,
+            now: chrono::Utc::now(),
         }
     }
 
     #[test]
-    fn an_unknown_status_matches_no_filter() {
-        let runs = vec![run("a", "cancelled")];
-        assert_eq!(count_for(&runs, RunsFilter::All), 1);
-        assert_eq!(count_for(&runs, RunsFilter::Completed), 0);
-        assert_eq!(count_for(&runs, RunsFilter::Failed), 0);
-        assert_eq!(count_for(&runs, RunsFilter::Running), 0);
+    fn the_view_builds_for_a_loaded_page_with_a_load_more_button() {
+        let tokens = Tokens::default();
+        let runs = vec![run("a", "completed"), run("b", "failed")];
+        // 2 loaded of 250 total: the "load more" button shows.
+        let state = view_state(&runs, RunsCounts { all: 250, ..Default::default() }, 250, false, false);
+        let _view = crate::views::runs::view(&tokens, state);
+    }
+
+    #[test]
+    fn the_view_builds_for_the_last_page_without_a_load_more_button() {
+        let tokens = Tokens::default();
+        let runs = vec![run("a", "completed")];
+        // 1 loaded of 1 total: no "load more".
+        let state = view_state(&runs, RunsCounts { all: 1, ..Default::default() }, 1, false, false);
+        let _view = crate::views::runs::view(&tokens, state);
+    }
+
+    #[test]
+    fn the_view_builds_for_the_empty_and_loading_states() {
+        let tokens = Tokens::default();
+        let runs: Vec<RunDetail> = Vec::new();
+        // Empty: no runs at all.
+        let _view = crate::views::runs::view(&tokens, view_state(&runs, RunsCounts::default(), 0, false, false));
+        // Loading: the first page is in flight.
+        let _view = crate::views::runs::view(&tokens, view_state(&runs, RunsCounts::default(), 0, true, false));
     }
 }

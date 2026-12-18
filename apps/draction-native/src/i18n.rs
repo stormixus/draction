@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 317] = [
+const KO: [(&str, &str); 318] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -416,6 +416,9 @@ const KO: [(&str, &str); 317] = [
     ("Retry failed:", "다시 시도하지 못했습니다:"),
     ("Run retried", "다시 시도했습니다"),
     ("Undo failed:", "되돌리지 못했습니다:"),
+    // The runs pane's "load more" button (step 9-8a): the React app loads a
+    // fixed `?limit=50` and has no such button.
+    ("Load more", "더 보기"),
     // The ingest success toast. The count is a `{count}` placeholder inside
     // the translated string, so Korean keeps its own word order ("파일 1개를
     // 받은 파일함에 추가했습니다") instead of a concatenated "1 <sentence>".
@@ -887,9 +890,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 92 iced-only additions.
+        // 225 entries in index.ts, plus the 93 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 92);
+        assert_eq!(KO.len(), TS_TABLE.len() + 93);
     }
 
     #[test]

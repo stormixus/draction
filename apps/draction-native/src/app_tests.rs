@@ -6,7 +6,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use draction_app_core::{ConfirmationKind, DractionRuntime, PendingConfirmation, RunDetail, RuleSummary};
+use draction_app_core::{
+    ConfirmationKind, DractionRuntime, PendingConfirmation, RunDetail, RuleSummary, RunsCounts,
+    RunsPage,
+};
 use draction_domain::settings::Settings;
 use tempfile::TempDir;
 
@@ -512,7 +515,13 @@ mod tests {
         let mut state = App::default();
         assert!(state.runs_loading && state.rules_loading);
 
-        let _ = update(&mut state, Message::RunsLoaded(Ok(vec![run("run_a")])));
+        let _ = update(
+            &mut state,
+            Message::RunsLoaded(Ok(RunsPage {
+                runs: vec![run("run_a")],
+                counts: RunsCounts::default(),
+            })),
+        );
         assert!(!state.runs_loading);
         assert_eq!(state.runs.len(), 1);
         assert!(state.runs_error.is_none());
@@ -520,6 +529,164 @@ mod tests {
         let _ = update(&mut state, Message::RulesLoaded(Ok(vec![rule("rule_1", true)])));
         assert!(!state.rules_loading);
         assert_eq!(state.rules.len(), 1);
+    }
+
+    /// A run with a chosen status, for the pagination/live-update tests.
+    fn run_with(id: &str, status: &str) -> RunDetail {
+        let mut detail = run(id);
+        detail.summary.status = status.to_string();
+        detail
+    }
+
+    #[test]
+    fn a_filter_change_resets_the_list_and_reloads() {
+        let mut state = App {
+            runs: vec![run("run_a"), run("run_b")],
+            runs_loading: false,
+            runs_counts: RunsCounts {
+                all: 250,
+                ..Default::default()
+            },
+            ..App::default()
+        };
+
+        // The filter runs in SQL now: the loaded pages reset and the first
+        // page of the new filter loads (step 9-8a). Without a runtime the
+        // load task is a no-op, but the reset already happened.
+        let _ = update(&mut state, Message::FilterSelected(RunsFilter::Failed));
+        assert_eq!(state.filter, RunsFilter::Failed);
+        assert!(state.runs.is_empty());
+    }
+
+    #[test]
+    fn a_load_more_page_appends_to_the_loaded_list() {
+        let mut state = App {
+            runs: vec![run("run_a")],
+            runs_counts: RunsCounts {
+                all: 250,
+                ..Default::default()
+            },
+            ..App::default()
+        };
+        assert!(state.runs_has_more());
+
+        let _ = update(
+            &mut state,
+            Message::RunsMoreLoaded(Ok(vec![run("run_b"), run("run_c")])),
+        );
+        // The rows already loaded keep their place: the scroll never moves.
+        assert_eq!(state.runs.len(), 3);
+        assert_eq!(state.runs[0].summary.id, "run_a");
+        assert!(!state.runs_loading_more);
+    }
+
+    #[test]
+    fn a_live_update_changes_a_loaded_row_in_place() {
+        let mut state = App {
+            runs: vec![run_with("run_a", "running"), run_with("run_b", "running")],
+            ..App::default()
+        };
+
+        // RUN_FINISHED for a loaded run: the row keeps its place and only
+        // its status changes — the list is not reloaded (step 9-8a).
+        let _ = update(
+            &mut state,
+            Message::RunLiveUpdate {
+                run_id: "run_a".to_string(),
+                status: "completed".to_string(),
+            },
+        );
+        assert_eq!(state.runs.len(), 2);
+        assert_eq!(state.runs[0].summary.id, "run_a");
+        assert_eq!(state.runs[0].summary.status, "completed");
+        assert_eq!(state.runs[1].summary.status, "running");
+    }
+
+    #[test]
+    fn a_live_update_for_an_unloaded_old_run_keeps_the_list() {
+        let mut state = App {
+            runs: vec![run("run_a")],
+            ..App::default()
+        };
+
+        // A finished run outside the loaded pages: the list keeps its rows;
+        // only the counts refresh (the row shows the new status when the
+        // page is reloaded).
+        let _ = update(
+            &mut state,
+            Message::RunLiveUpdate {
+                run_id: "run_zzz".to_string(),
+                status: "completed".to_string(),
+            },
+        );
+        assert_eq!(state.runs.len(), 1);
+        assert_eq!(state.runs[0].summary.id, "run_a");
+    }
+
+    #[test]
+    fn a_fetched_new_run_is_prepended_when_the_filter_matches() {
+        let mut state = App {
+            runs: vec![run("run_a")],
+            ..App::default()
+        };
+
+        // RUN_STARTED for a run that was not loaded: the fetched detail is
+        // prepended (the All filter matches every status).
+        let _ = update(
+            &mut state,
+            Message::RunLiveFetched(Ok(Some(run_with("run_new", "running")))),
+        );
+        assert_eq!(state.runs.len(), 2);
+        assert_eq!(state.runs[0].summary.id, "run_new");
+    }
+
+    #[test]
+    fn a_fetched_new_run_is_dropped_when_the_filter_does_not_match() {
+        let mut state = App {
+            filter: RunsFilter::Completed,
+            runs: vec![run("run_a")],
+            ..App::default()
+        };
+
+        // The filter is Completed but the new run is running: it stays out
+        // of the list until the filter changes.
+        let _ = update(
+            &mut state,
+            Message::RunLiveFetched(Ok(Some(run_with("run_new", "running")))),
+        );
+        assert_eq!(state.runs.len(), 1);
+        assert_eq!(state.runs[0].summary.id, "run_a");
+    }
+
+    #[test]
+    fn a_fetched_run_that_is_already_loaded_is_not_duplicated() {
+        let mut state = App {
+            runs: vec![run_with("run_a", "running")],
+            ..App::default()
+        };
+
+        let _ = update(
+            &mut state,
+            Message::RunLiveFetched(Ok(Some(run_with("run_a", "running")))),
+        );
+        assert_eq!(state.runs.len(), 1);
+    }
+
+    #[test]
+    fn the_counts_refresh_replaces_the_pill_counts() {
+        let mut state = App::default();
+
+        let _ = update(
+            &mut state,
+            Message::RunsCountsLoaded(Ok(RunsCounts {
+                all: 42,
+                completed: 30,
+                failed: 8,
+                running: 4,
+            })),
+        );
+        assert_eq!(state.runs_counts.all, 42);
+        assert_eq!(state.runs_total(), 42);
     }
 
     #[test]

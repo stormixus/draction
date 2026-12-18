@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use draction_app_core::{DractionRuntime, PendingConfirmation, RunDetail, RuleSummary};
+use draction_app_core::{DractionRuntime, PendingConfirmation, RunDetail, RuleSummary, RunsCounts};
 use draction_domain::settings::Settings;
 
 use crate::i18n::Locale;
@@ -152,12 +152,16 @@ pub struct App {
     /// The active runs filter.
     pub filter: RunsFilter,
 
-    /// Loaded runs, newest first.
+    /// Loaded runs, newest first: the pages loaded so far (step 9-8a).
     pub runs: Vec<RunDetail>,
     /// Whether the first runs load is pending.
     pub runs_loading: bool,
+    /// Whether a "load more" page is in flight.
+    pub runs_loading_more: bool,
     /// Last runs load error.
     pub runs_error: Option<String>,
+    /// The per-status run counts from SQL, for the filter pills (step 9-8a).
+    pub runs_counts: RunsCounts,
 
     /// Loaded rules.
     pub rules: Vec<RuleSummary>,
@@ -238,7 +242,9 @@ impl Default for App {
             filter: RunsFilter::default(),
             runs: Vec::new(),
             runs_loading: true,
+            runs_loading_more: false,
             runs_error: None,
+            runs_counts: RunsCounts::default(),
             rules: Vec::new(),
             rules_loading: true,
             rules_error: None,
@@ -379,21 +385,79 @@ impl App {
         iced::Task::batch([self.load_runs(), self.load_rules()])
     }
 
-    /// Load the runs list.
+    /// The total number of runs the active filter matches, from the SQL
+    /// counts (step 9-8a). The list pages through this many runs.
+    pub(crate) fn runs_total(&self) -> u32 {
+        match self.filter {
+            RunsFilter::All => self.runs_counts.all,
+            RunsFilter::Completed => self.runs_counts.completed,
+            RunsFilter::Failed => self.runs_counts.failed,
+            RunsFilter::Running => self.runs_counts.running,
+        }
+    }
+
+    /// Whether the loaded pages hold fewer runs than the filter matches, so
+    /// a "load more" page is possible (step 9-8a).
+    pub(crate) fn runs_has_more(&self) -> bool {
+        (self.runs.len() as u32) < self.runs_total()
+    }
+
+    /// Refresh only the SQL run counts (step 9-8a): one grouped query, no
+    /// list reload. A live update uses this so the pills stay exact while
+    /// the loaded rows keep their place.
+    pub(crate) fn load_runs_counts(&mut self) -> iced::Task<Message> {
+        let Some(runtime) = self.runtime.clone() else {
+            return iced::Task::none();
+        };
+        iced::Task::perform(
+            async move { runtime.runs_counts().map_err(|e| e.to_string()) },
+            Message::RunsCountsLoaded,
+        )
+    }
+
+    /// Load the runs list: the first page of the active filter, newest first
+    /// (step 9-8a). The filter runs in SQL, the counts come from one grouped
+    /// query, and the pagination resets — a filter change is a new list.
     pub(crate) fn load_runs(&mut self) -> iced::Task<Message> {
         let Some(runtime) = self.runtime.clone() else {
             return iced::Task::none();
         };
 
         self.runs_loading = true;
+        let status = self.filter.sql_status();
         iced::Task::perform(
             async move {
                 runtime
-                    .list_runs_detailed(crate::views::runs::RUN_LIMIT, 0)
+                    .runs_page(status, crate::views::runs::RUN_PAGE_SIZE, 0)
                     .await
                     .map_err(|e| e.to_string())
             },
             Message::RunsLoaded,
+        )
+    }
+
+    /// Load the next page of runs and append it (step 9-8a). The offset is
+    /// the loaded row count; a live update may have prepended a run, and the
+    /// SQL order shifts with it, so the page stays contiguous.
+    pub(crate) fn load_more_runs(&mut self) -> iced::Task<Message> {
+        let Some(runtime) = self.runtime.clone() else {
+            return iced::Task::none();
+        };
+        if self.runs_loading_more || !self.runs_has_more() {
+            return iced::Task::none();
+        }
+
+        self.runs_loading_more = true;
+        let status = self.filter.sql_status();
+        let offset = self.runs.len() as u32;
+        iced::Task::perform(
+            async move {
+                runtime
+                    .list_runs_detailed_filtered(status, crate::views::runs::RUN_PAGE_SIZE, offset)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            Message::RunsMoreLoaded,
         )
     }
 

@@ -16,15 +16,32 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
     match message {
         Message::RefreshRuns => Some(state.load_runs()),
         Message::RefreshRules => Some(state.load_rules()),
+        Message::LoadMoreRuns => Some(state.load_more_runs()),
 
-        Message::RunsLoaded(Ok(runs)) => {
-            state.runs = runs.clone();
+        Message::RunsLoaded(Ok(page)) => {
+            // A first page or a filter change replaces the list; the counts
+            // come from SQL and are exact for the whole table (step 9-8a).
+            state.runs = page.runs.clone();
+            state.runs_counts = page.counts;
             state.runs_loading = false;
+            state.runs_loading_more = false;
             state.runs_error = None;
             Some(iced::Task::none())
         }
         Message::RunsLoaded(Err(error)) => {
             state.runs_loading = false;
+            state.runs_error = Some(error.clone());
+            Some(iced::Task::none())
+        }
+        Message::RunsMoreLoaded(Ok(runs)) => {
+            // A "load more" page appends; the rows already loaded keep their
+            // place, so the scroll position does not move (step 9-8a).
+            state.runs.extend(runs.iter().cloned());
+            state.runs_loading_more = false;
+            Some(iced::Task::none())
+        }
+        Message::RunsMoreLoaded(Err(error)) => {
+            state.runs_loading_more = false;
             state.runs_error = Some(error.clone());
             Some(iced::Task::none())
         }

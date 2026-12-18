@@ -7,6 +7,7 @@
 //! input paths.
 
 use super::anim::ClipPlayer;
+use super::anim::{IDLE, SLEEP, WAKE};
 use super::dotlottie::DotLottiePlayer;
 use super::testdata::TEST_LOTTIE;
 use super::{
@@ -289,6 +290,37 @@ fn clip_player_drives_states_and_reduce_motion() {
     rm.set_state(State::Idle);
     let idle = rm.render(64, 64).expect("render").to_vec();
     assert_ne!(sleep, idle, "reduce_motion still differs per state");
+}
+
+/// Leaving sleep plays the wake one-shot before resting in idle (step 8-3c;
+/// the audit in 9-8d found the mapping missing): the user must see Draky wake
+/// up, not a sleep-to-idle crossfade.
+#[test]
+fn leaving_sleep_plays_the_wake_clip() {
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let mut player = DotLottiePlayer::new();
+    player.load(BYTES).expect("load");
+    let mut cp = ClipPlayer::new(player, false, 1234);
+
+    // The calm sleep transition waits for the idle loop (192 frames at
+    // 60 fps = 3.2 s) to close; 210 ticks pass it.
+    cp.set_state(State::Sleep);
+    for _ in 0..210 {
+        cp.tick(1.0 / 60.0);
+    }
+    assert_eq!(cp.current_clip(), SLEEP, "the sleep loop is running");
+
+    // Leaving sleep targets the wake one-shot, not the idle loop directly.
+    cp.set_state(State::Idle);
+    assert_eq!(cp.current_clip(), WAKE, "leaving sleep plays wake");
+
+    // The wake one-shot (96 frames at 60 fps = 1.6 s) finishes, then the
+    // player rests in the idle loop. 2.0 s covers it with margin; the idle
+    // variation timers (>= 2.5 s) cannot fire inside that window.
+    for _ in 0..120 {
+        cp.tick(1.0 / 60.0);
+    }
+    assert_eq!(cp.current_clip(), IDLE, "wake finishes into idle");
 }
 
 /// The three idle-variation clips each render the dragon at their mid-frame

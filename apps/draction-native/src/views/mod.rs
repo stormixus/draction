@@ -12,6 +12,8 @@ pub mod rules;
 pub mod settings;
 
 #[cfg(test)]
+mod runs_perf_tests;
+#[cfg(test)]
 mod runs_tests;
 
 /// The danger banner above the runs/rules list: the translated prefix plus the

@@ -20,7 +20,10 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // or a run finishing elsewhere wakes Draky.
             mark_activity(state);
             let mut task = iced::Task::none();
-            if event_type.starts_with("RUN_") || event_type == "UNDO_DONE" {
+            // The RUN_* events arrive as `RunLiveUpdate`/`RunFailed` (they
+            // carry the run id), so they do not land here. An undo changes
+            // no run row, but the refresh is the conservative fallback.
+            if event_type == "UNDO_DONE" {
                 task = state.refresh();
             }
             // A second instance asked the running one to show its window.
@@ -44,12 +47,50 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             Some(task)
         }
 
+        // A run changed on the bus (RUN_STARTED/RUN_FINISHED, step 9-8a).
+        // The list updates the row in place — it never reloads everything,
+        // so the scroll position never moves.
+        Message::RunLiveUpdate { run_id, status } => {
+            mark_activity(state);
+            Some(update_run_live(state, run_id, status))
+        }
+
+        // The fetched detail of a brand-new run that was not loaded yet:
+        // prepend it when the filter still matches and it is not loaded.
+        Message::RunLiveFetched(Ok(Some(detail))) => {
+            let matches = state
+                .filter
+                .sql_status()
+                .is_none_or(|s| s == detail.summary.status);
+            if matches && !state.runs.iter().any(|r| r.summary.id == detail.summary.id) {
+                state.runs.insert(0, detail.clone());
+            }
+            Some(iced::Task::none())
+        }
+        // The run is gone or the fetch failed: the counts refresh covers it.
+        Message::RunLiveFetched(Ok(None)) | Message::RunLiveFetched(Err(_)) => {
+            Some(state.load_runs_counts())
+        }
+
+        // The SQL counts refreshed after a live update (step 9-8a).
+        Message::RunsCountsLoaded(Ok(counts)) => {
+            state.runs_counts = *counts;
+            Some(iced::Task::none())
+        }
+        Message::RunsCountsLoaded(Err(_)) => Some(iced::Task::none()),
+
         // A run failed. The overlay plays its fail reaction; a safety- or
         // confirmation-blocked run also puts a localized reason in the main
         // window's toast stack, honouring the failure-toast toggle (step 7-2).
-        Message::RunFailed { code, kind, subject } => {
+        // The list updates the row in place (step 9-8a).
+        Message::RunFailed {
+            run_id,
+            code,
+            kind,
+            subject,
+        } => {
             mark_activity(state);
-            let task = state.refresh();
+            let task = update_run_live(state, run_id, "failed");
             let toast_on_failure = state
                 .settings
                 .as_ref()
@@ -145,6 +186,37 @@ fn mark_activity(state: &mut App) {
     if state.overlay.borrow().window_id.is_some() {
         state.overlay.borrow_mut().mark_activity();
     }
+}
+
+/// Update the runs list for a run that changed on the bus (step 9-8a).
+///
+/// The row keeps its place when it is loaded, so the scroll position never
+/// moves and nothing is reloaded whole. A brand-new run (`RUN_STARTED`,
+/// status `running`) that was not loaded is fetched and prepended when the
+/// filter matches; an older run outside the loaded pages only refreshes the
+/// SQL counts — its row shows the new status when the page is (re)loaded.
+fn update_run_live(state: &mut App, run_id: &str, status: &str) -> iced::Task<Message> {
+    if let Some(run) = state
+        .runs
+        .iter_mut()
+        .find(|run| run.summary.id == run_id)
+    {
+        run.summary.status = status.to_string();
+        // The status moved between counts, so refresh them (one SQL query).
+        return state.load_runs_counts();
+    }
+    if status != "running" {
+        // Not loaded and not new: an old run outside the loaded pages.
+        return state.load_runs_counts();
+    }
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::Task::none();
+    };
+    let id = run_id.to_string();
+    iced::Task::perform(
+        async move { runtime.run_detail(&id).await.map_err(|e| e.to_string()) },
+        Message::RunLiveFetched,
+    )
 }
 
 /// Answer the front confirmation: remove it from the queue and tell the

@@ -309,7 +309,30 @@ fn envelope_to_message(payload: &serde_json::Value) -> Message {
         let approved = payload.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
         return Message::ConfirmationResolved(id, approved);
     }
+    if event_type == "RUN_STARTED" || event_type == "RUN_FINISHED" {
+        // Step 9-8a: the run id lets the list update the row in place
+        // instead of reloading everything.
+        let run_id = payload
+            .get("runId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let status = if event_type == "RUN_STARTED" {
+            "running"
+        } else {
+            "completed"
+        };
+        return Message::RunLiveUpdate {
+            run_id,
+            status: status.to_string(),
+        };
+    }
     if event_type == "RUN_FAILED" {
+        let run_id = payload
+            .get("runId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         let error = payload.get("error");
         let field = |name: &str| {
             error
@@ -318,6 +341,7 @@ fn envelope_to_message(payload: &serde_json::Value) -> Message {
                 .map(String::from)
         };
         return Message::RunFailed {
+            run_id,
             code: field("code"),
             kind: field("kind"),
             subject: field("subject"),

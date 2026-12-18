@@ -69,8 +69,11 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::FilterSelected(filter) => {
+            // The filter runs in SQL now (step 9-8a): a filter change is a
+            // new list, so the loaded pages reset and the first page loads.
             state.filter = filter;
-            iced::Task::none()
+            state.runs.clear();
+            state.load_runs()
         }
         Message::OpenRun(id) => {
             state.selected_run = Some(id);
@@ -189,6 +192,11 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::CheckUpdates
         | Message::ShowReleaseNotes
         | Message::RunsLoaded(_)
+        | Message::RunsMoreLoaded(_)
+        | Message::RunsCountsLoaded(_)
+        | Message::RunLiveFetched(_)
+        | Message::LoadMoreRuns
+        | Message::RunLiveUpdate { .. }
         | Message::RulesLoaded(_)
         | Message::RefreshRuns
         | Message::RefreshRules

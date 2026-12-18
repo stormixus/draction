@@ -27,7 +27,7 @@ pub mod watcher;
 
 pub use confirm::{ConfirmationKind, ConfirmationRefused, PendingConfirmation};
 pub use draction_lifecycle::lock::LockError;
-pub use runs::{RunDetail, RunOutcome};
+pub use runs::{RunDetail, RunOutcome, RunsCounts, RunsPage};
 pub use undo::UndoPath;
 
 const LARGE_FILE_THRESHOLD: u64 = 100 * 1024 * 1024; // 100 MB

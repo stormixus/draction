@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use draction_app_core::{
-    ConfirmationKind, DractionRuntime, IngestResult, PendingConfirmation, RunDetail, RuleSummary,
+    ConfirmationKind, DractionRuntime, IngestResult, PendingConfirmation, RunDetail, RunsCounts,
+    RunsPage, RuleSummary,
 };
 use draction_domain::settings::Settings;
 
@@ -56,6 +57,18 @@ impl RunsFilter {
             Self::Completed => crate::widgets::pill::RunStatus::Completed,
             Self::Failed => crate::widgets::pill::RunStatus::Failed,
             Self::Running => crate::widgets::pill::RunStatus::Running,
+        }
+    }
+
+    /// The SQL `runs.status` value this filter keeps, or `None` for every
+    /// run (step 9-8a). The filtering happens in the database, so the pane
+    /// never loads runs it will throw away.
+    pub fn sql_status(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Completed => Some("completed"),
+            Self::Failed => Some("failed"),
+            Self::Running => Some("running"),
         }
     }
 
@@ -455,14 +468,22 @@ pub enum Message {
     CheckUpdates,
     /// The About pane's "Release notes" button.
     ShowReleaseNotes,
-    /// Runs finished loading.
-    RunsLoaded(Result<Vec<RunDetail>, String>),
+    /// The first page of runs (or a filter change) finished loading.
+    RunsLoaded(Result<RunsPage, String>),
+    /// A "load more" page finished loading; its runs append to the list.
+    RunsMoreLoaded(Result<Vec<RunDetail>, String>),
+    /// The SQL run counts refreshed after a live update (step 9-8a).
+    RunsCountsLoaded(Result<RunsCounts, String>),
+    /// The fetched detail of a brand-new run that was not loaded (step 9-8a).
+    RunLiveFetched(Result<Option<RunDetail>, String>),
     /// Rules finished loading.
     RulesLoaded(Result<Vec<RuleSummary>, String>),
     /// The user picked a sidebar pane.
     PaneSelected(Pane),
     /// The user picked a runs filter.
     FilterSelected(RunsFilter),
+    /// The user asked for the next page of runs ("load more", step 9-8a).
+    LoadMoreRuns,
     /// Refresh the runs list.
     RefreshRuns,
     /// Refresh the rules list.
@@ -504,10 +525,21 @@ pub enum Message {
     IngestProgress(u64, f64),
     /// The event bus produced something worth refreshing for.
     BusEvent(String),
+    /// A run changed on the bus (`RUN_STARTED`/`RUN_FINISHED`, step 9-8a).
+    /// The list updates the row in place instead of reloading everything, so
+    /// the scroll position never moves.
+    RunLiveUpdate {
+        /// Which run changed.
+        run_id: String,
+        /// Its new status (`running` or `completed`).
+        status: String,
+    },
     /// A `RUN_FAILED` whose error carries a reason (step 7-2). The toast shows
     /// a localized reason built from these fields for the safety/confirmation
     /// codes; `None` when the payload carries no error.
     RunFailed {
+        /// Which run failed (step 9-8a: the list updates it in place).
+        run_id: String,
         /// The error `code` (`SAFETY_BLOCKED`, `CONFIRMATION_DECLINED`, …).
         code: Option<String>,
         /// The error `kind` (`path_scope`, `system_folders`, …).

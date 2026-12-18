@@ -36,7 +36,10 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                 views::runs::RunsView {
                     runs: &state.runs,
                     filter: state.filter,
+                    counts: state.runs_counts,
+                    total: state.runs_total(),
                     loading: state.runs_loading,
+                    loading_more: state.runs_loading_more,
                     error: state.runs_error.as_deref(),
                     retrying: state.retrying.as_deref(),
                     locale,

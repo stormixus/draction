@@ -579,31 +579,117 @@ impl DractionRuntime {
 
     /// Runs joined with their event's file name/path and the matched rule's name.
     pub async fn list_runs_detailed(&self, limit: u32, offset: u32) -> Result<Vec<RunDetail>> {
-        let rows = self.db.list_runs(None, limit, offset)?;
+        self.list_runs_detailed_filtered(None, limit, offset)
+            .await
+    }
+
+    /// Like [`list_runs_detailed`](Self::list_runs_detailed), but filtered to
+    /// one run status (`None` = every run). The filter runs in SQL, so the
+    /// pane never loads runs it will throw away (step 9-8a).
+    pub async fn list_runs_detailed_filtered(
+        &self,
+        status: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<RunDetail>> {
+        let rows = self.db.list_runs(status, limit, offset)?;
         let rules = ensure_rules(&self.base_dir).await?;
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let files_json = self
-                .db
-                .get_event(&row.event_id)?
-                .map(|e| e.files_json)
-                .unwrap_or_default();
-            let (file_name, file_path) = event_file_name_and_path(&files_json);
-            let rule_name = rules
-                .iter()
-                .find(|r| r.id == row.rule_id)
-                .map(|r| r.name.clone());
-
-            out.push(RunDetail {
-                summary: RunSummary::from(row),
-                file_name,
-                file_path,
-                rule_name,
-            });
+            out.push(self.detail_for_row(row, &rules)?);
         }
         Ok(out)
     }
+
+    /// One page of the runs list for `status` plus the per-status counts the
+    /// filter pills show (step 9-8a). The counts come from one grouped SQL
+    /// query, so they are exact for the whole table, not just the page.
+    pub async fn runs_page(
+        &self,
+        status: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<RunsPage> {
+        let runs = self.list_runs_detailed_filtered(status, limit, offset).await?;
+        let counts = self.runs_counts()?;
+        Ok(RunsPage { runs, counts })
+    }
+
+    /// The per-status run counts for the filter pills (step 9-8a).
+    pub fn runs_counts(&self) -> Result<RunsCounts> {
+        let grouped = self.db.count_runs_grouped()?;
+        let mut counts = RunsCounts::default();
+        for (status, count) in grouped {
+            counts.all += count;
+            match status.as_str() {
+                "completed" => counts.completed = count,
+                "failed" => counts.failed = count,
+                "running" => counts.running = count,
+                _ => {}
+            }
+        }
+        Ok(counts)
+    }
+
+    /// A single run joined like [`list_runs_detailed`](Self::list_runs_detailed),
+    /// for the live list updates (step 9-8a). `None` when the run is gone.
+    pub async fn run_detail(&self, id: &str) -> Result<Option<RunDetail>> {
+        let Some(row) = self.db.get_run(id)? else {
+            return Ok(None);
+        };
+        let rules = ensure_rules(&self.base_dir).await?;
+        Ok(Some(self.detail_for_row(row, &rules)?))
+    }
+
+    /// Join one run row with its event's file name/path and the rule's name.
+    fn detail_for_row(
+        &self,
+        row: draction_db::RunRow,
+        rules: &[draction_domain::rule::Rule],
+    ) -> Result<RunDetail> {
+        let files_json = self
+            .db
+            .get_event(&row.event_id)?
+            .map(|e| e.files_json)
+            .unwrap_or_default();
+        let (file_name, file_path) = event_file_name_and_path(&files_json);
+        let rule_name = rules
+            .iter()
+            .find(|r| r.id == row.rule_id)
+            .map(|r| r.name.clone());
+
+        Ok(RunDetail {
+            summary: RunSummary::from(row),
+            file_name,
+            file_path,
+            rule_name,
+        })
+    }
+}
+
+/// The per-status run counts, for the runs pane's filter pills (step 9-8a).
+/// `all` counts every run whatever its status; the three named counts match
+/// the statuses the run writer produces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunsCounts {
+    /// Every run, whatever its status.
+    pub all: u32,
+    /// Runs with status `completed`.
+    pub completed: u32,
+    /// Runs with status `failed`.
+    pub failed: u32,
+    /// Runs with status `running`.
+    pub running: u32,
+}
+
+/// One page of the runs list plus the counts the filter pills show.
+#[derive(Debug, Clone)]
+pub struct RunsPage {
+    /// The page's runs, newest first.
+    pub runs: Vec<RunDetail>,
+    /// The per-status counts for the whole table.
+    pub counts: RunsCounts,
 }
 
 #[cfg(test)]

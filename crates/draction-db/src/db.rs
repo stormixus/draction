@@ -88,6 +88,15 @@ impl DractionDb {
                     error_json     TEXT,
                     artifacts_json TEXT
                 );
+
+                -- Step 9-8a: the runs pane pages and filters in SQL, so the
+                -- list query and the per-status counts need indexes. Both are
+                -- IF NOT EXISTS, so a database written by an older version
+                -- keeps working and gains them on the next open.
+                CREATE INDEX IF NOT EXISTS idx_runs_started_at
+                    ON runs(started_at);
+                CREATE INDEX IF NOT EXISTS idx_runs_status_started
+                    ON runs(status, started_at);
                 ",
             )?;
             Ok(())
@@ -184,6 +193,19 @@ impl DractionDb {
                 let mut stmt = conn.prepare("SELECT COUNT(*) FROM runs")?;
                 Ok(stmt.query_row([], |r| r.get::<_, u32>(0))?)
             }
+        })
+    }
+
+    /// The run count per status in one query (`SELECT status, COUNT(*) ...
+    /// GROUP BY status`), for the runs pane's filter pills (step 9-8a).
+    /// Statuses with no runs are absent from the result.
+    pub fn count_runs_grouped(&self) -> Result<Vec<(String, u32)>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT status, COUNT(*) FROM runs GROUP BY status")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
         })
     }
 
@@ -483,4 +505,145 @@ fn row_to_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
         error_json: r.get(7)?,
         artifacts_json: r.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index names the 9-8a migration adds.
+    const EXPECTED_INDEXES: [&str; 2] = ["idx_runs_started_at", "idx_runs_status_started"];
+
+    fn index_names(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'runs'")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    }
+
+    #[test]
+    fn a_fresh_database_has_the_runs_indexes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DractionDb::open(&dir.path().join("draction.db")).expect("open");
+        let names = index_names(&db.conn.lock().unwrap());
+        for expected in EXPECTED_INDEXES {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "{expected} missing from {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_database_gains_the_indexes_and_keeps_its_data() {
+        // A database written before 9-8a: the old schema, no indexes, rows in.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.db");
+        {
+            let conn = Connection::open(&path).expect("open raw");
+            conn.execute_batch(
+                "
+                CREATE TABLE events (
+                    id TEXT PRIMARY KEY, time TEXT NOT NULL,
+                    source_json TEXT NOT NULL, files_json TEXT NOT NULL
+                );
+                CREATE TABLE runs (
+                    id TEXT PRIMARY KEY, event_id TEXT NOT NULL,
+                    rule_id TEXT NOT NULL, workflow_id TEXT NOT NULL,
+                    status TEXT NOT NULL, started_at TEXT NOT NULL,
+                    finished_at TEXT, error_json TEXT, artifacts_json TEXT
+                );
+                INSERT INTO events (id, time, source_json, files_json)
+                    VALUES ('evt_1', '2026-05-01T00:00:00Z', '{}', '[]');
+                INSERT INTO runs (id, event_id, rule_id, workflow_id, status, started_at)
+                    VALUES ('run_1', 'evt_1', 'rule_1', 'wf_1', 'completed', '2026-05-01T00:00:01Z');
+                ",
+            )
+            .expect("old schema");
+        }
+
+        // Opening it with the current code must add the indexes and keep the row.
+        let db = DractionDb::open(&path).expect("open old");
+        let names = index_names(&db.conn.lock().unwrap());
+        for expected in EXPECTED_INDEXES {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "{expected} missing from {names:?}"
+            );
+        }
+        assert_eq!(db.count_runs(None).expect("count"), 1);
+        let run = db.get_run("run_1").expect("get").expect("row");
+        assert_eq!(run.status, "completed");
+        // Re-opening is idempotent.
+        drop(db);
+        let db = DractionDb::open(&path).expect("reopen");
+        assert_eq!(db.count_runs(None).expect("count"), 1);
+    }
+
+    #[test]
+    fn count_runs_grouped_counts_each_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DractionDb::open(&dir.path().join("draction.db")).expect("open");
+        for (i, status) in ["completed", "completed", "failed", "running"]
+            .iter()
+            .enumerate()
+        {
+            db.insert_run(
+                &format!("run_{i}"),
+                "evt_1",
+                "rule_1",
+                "wf_1",
+                status,
+                "2026-05-01T00:00:00Z",
+            )
+            .expect("insert");
+        }
+        let mut grouped = db.count_runs_grouped().expect("grouped");
+        grouped.sort();
+        assert_eq!(
+            grouped,
+            vec![
+                ("completed".to_string(), 2),
+                ("failed".to_string(), 1),
+                ("running".to_string(), 1),
+            ]
+        );
+        // An empty database groups to nothing.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let db2 = DractionDb::open(&dir2.path().join("empty.db")).expect("open");
+        assert!(db2.count_runs_grouped().expect("grouped").is_empty());
+    }
+
+    #[test]
+    fn list_runs_pages_and_filters_by_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DractionDb::open(&dir.path().join("draction.db")).expect("open");
+        // Six runs, one minute apart, mixed statuses.
+        for i in 0..6 {
+            let status = if i % 2 == 0 { "completed" } else { "failed" };
+            db.insert_run(
+                &format!("run_{i}"),
+                "evt_1",
+                "rule_1",
+                "wf_1",
+                status,
+                &format!("2026-05-01T00:0{}:00Z", i),
+            )
+            .expect("insert");
+        }
+        // Newest first, paged two at a time.
+        let page = db.list_runs(None, 2, 0).expect("page");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, "run_5");
+        let page2 = db.list_runs(None, 2, 2).expect("page2");
+        assert_eq!(page2[0].id, "run_3");
+        // The status filter keeps only matching runs, newest first.
+        let failed = db.list_runs(Some("failed"), 10, 0).expect("failed");
+        assert_eq!(failed.len(), 3);
+        assert_eq!(failed[0].id, "run_5");
+        assert!(failed.iter().all(|r| r.status == "failed"));
+    }
 }

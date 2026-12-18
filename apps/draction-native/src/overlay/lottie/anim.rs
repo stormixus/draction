@@ -11,6 +11,8 @@
 //! * a loop changes at its end, or immediately (with a short crossfade) when
 //!   the user must see an instant reaction (hover, eat, fail and the
 //!   one-shot reactions);
+//! * leaving [`State::Sleep`] plays the `wake` one-shot first, so the user
+//!   sees Draky wake up before the new state's clip (step 8-3c);
 //! * every clip change crossfades over [`BLEND`] (150 ms) so no pose jumps.
 //!   The frozen outgoing frame is clamped to the clip's end, so a one-shot
 //!   that just finished crossfades from its *last* pose, not a wrapped one.
@@ -36,14 +38,14 @@ use super::{DrakyPlayer, LottieError};
 pub const BLEND: f32 = 0.150;
 
 /// Clip indices, in [`super::REQUIRED_MARKERS`] order.
-const IDLE: usize = 0;
-const HOVER: usize = 1;
-const OPEN_MOUTH: usize = 2;
-const EAT: usize = 3;
-const BURP: usize = 4;
-const FAIL: usize = 5;
-const SLEEP: usize = 6;
-const WAKE: usize = 7;
+pub(crate) const IDLE: usize = 0;
+pub(crate) const HOVER: usize = 1;
+pub(crate) const OPEN_MOUTH: usize = 2;
+pub(crate) const EAT: usize = 3;
+pub(crate) const BURP: usize = 4;
+pub(crate) const FAIL: usize = 5;
+pub(crate) const SLEEP: usize = 6;
+pub(crate) const WAKE: usize = 7;
 
 /// The number of required clips.
 const REQUIRED: usize = 8;
@@ -274,6 +276,8 @@ impl ClipPlayer {
 
     /// Ask for `state`. Immediate reactions crossfade at once; the calm states
     /// wait for the running loop to close (a running one-shot always finishes).
+    /// Leaving [`State::Sleep`] plays the `wake` one-shot first, so the user
+    /// sees Draky wake up before the new state's clip (step 8-3c).
     pub fn set_state(&mut self, state: State) {
         if self.reduce_motion {
             self.state = state;
@@ -282,6 +286,7 @@ impl ClipPlayer {
         if state == self.state {
             return;
         }
+        let leaving_sleep = self.state == State::Sleep && state != State::Sleep;
         self.state = state;
         self.intro_done = false;
         // The hover anticipation runs from the moment hover is entered.
@@ -298,7 +303,11 @@ impl ClipPlayer {
             self.scheduler.cancel();
         }
         let (intro, rest, immediate) = state_clips(state);
-        let desired = intro.unwrap_or(rest);
+        let desired = if leaving_sleep {
+            WAKE
+        } else {
+            intro.unwrap_or(rest)
+        };
         let current_is_oneshot = !self.clip(self.clip).is_loop && self.progress < 1.0;
         if current_is_oneshot {
             // A one-shot finishes before the next clip starts.
@@ -389,6 +398,12 @@ impl ClipPlayer {
         self.blend
             .active
             .then_some((self.blend.from_clip, self.blend.from_progress))
+    }
+
+    /// The clip the player is on now, for the transition tests.
+    #[cfg(test)]
+    pub fn current_clip(&self) -> usize {
+        self.clip
     }
 
     /// The idle variation currently playing, for the timer tests.

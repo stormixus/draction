@@ -1,6 +1,12 @@
 //! The Runs pane — ported from `components/RunsPanel.tsx`.
+//!
+//! Step 9-8a: the list pages through the runs in SQL (100 per page behind a
+//! "load more" button), the filter and the pill counts run in SQL, and only
+//! the loaded rows are drawn. A live update changes a row in place and
+//! refreshes the counts, so the list never reloads whole and the scroll
+//! position never moves.
 
-use draction_app_core::RunDetail;
+use draction_app_core::{RunDetail, RunsCounts};
 use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Fill, Padding};
 
@@ -19,26 +25,20 @@ pub const FILTERS: [RunsFilter; 4] = [
     RunsFilter::Running,
 ];
 
-/// How many runs the pane loads — the React app's `?limit=50`.
-pub const RUN_LIMIT: u32 = 50;
+/// How many runs one page loads (step 9-8a). The React app's fixed
+/// `?limit=50` becomes a page of 100 behind a "load more" button.
+pub const RUN_PAGE_SIZE: u32 = 100;
 
-/// Keep only the runs matching `filter`.
+/// The count badge for one filter pill, from the SQL counts (step 9-8a).
 ///
-/// Pure so the filter/counter tests can exercise it without a view.
-pub fn apply_filter(runs: &[RunDetail], filter: RunsFilter) -> Vec<RunDetail> {
+/// Pure so the counter tests can exercise it without a view.
+pub fn count_for(counts: RunsCounts, filter: RunsFilter) -> u32 {
     match filter {
-        RunsFilter::All => runs.to_vec(),
-        other => runs
-            .iter()
-            .filter(|run| RunStatus::parse(&run.summary.status) == other.status())
-            .cloned()
-            .collect(),
+        RunsFilter::All => counts.all,
+        RunsFilter::Completed => counts.completed,
+        RunsFilter::Failed => counts.failed,
+        RunsFilter::Running => counts.running,
     }
-}
-
-/// The count badge for one filter pill.
-pub fn count_for(runs: &[RunDetail], filter: RunsFilter) -> usize {
-    apply_filter(runs, filter).len()
 }
 
 /// The display state of the runs pane.
@@ -47,12 +47,18 @@ pub fn count_for(runs: &[RunDetail], filter: RunsFilter) -> usize {
 /// handed to each row builder without moving.
 #[derive(Clone, Copy)]
 pub struct RunsView<'a> {
-    /// Everything loaded, unfiltered.
+    /// The loaded pages, newest first; the SQL filter already applied.
     pub runs: &'a [RunDetail],
     /// The active filter pill.
     pub filter: RunsFilter,
+    /// The per-status counts from SQL, for the pills (step 9-8a).
+    pub counts: RunsCounts,
+    /// How many runs the active filter matches in total.
+    pub total: u32,
     /// Whether the first load is still in flight.
     pub loading: bool,
+    /// Whether a "load more" page is in flight.
+    pub loading_more: bool,
     /// The last load error, if any.
     pub error: Option<&'a str>,
     /// Which run is being retried right now, if any.
@@ -65,10 +71,6 @@ pub struct RunsView<'a> {
 
 /// Render the Runs pane.
 pub fn view<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
-    // The rows borrow from `filtered`, so it is bound before the column that
-    // holds them and outlives it.
-    let filtered = apply_filter(state.runs, state.filter);
-
     let mut body = column![].spacing(spacing::SM).width(Fill);
 
     if let Some(error) = state.error {
@@ -82,31 +84,29 @@ pub fn view<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
     if state.loading && state.runs.is_empty() {
         let message = tr(state.locale, "Loading runs…");
         body = body.push(placeholder(tokens, message));
-    } else if filtered.is_empty() && state.error.is_none() {
+    } else if state.runs.is_empty() && state.error.is_none() {
         body = body.push(empty_state(tokens, state.locale, state.filter));
     } else {
-        for run in filtered.iter() {
+        // Only the loaded rows are drawn (step 9-8a): the SQL filter already
+        // dropped everything else, and the pages bound the count.
+        for run in state.runs.iter() {
             body = body.push(run_row(tokens, state, run));
         }
+        if state.runs.len() < state.total as usize {
+            body = body.push(load_more(tokens, state));
+        }
     }
-    // `filtered` is dropped after the column below, so the rows must already
-    // own the strings they render.
-    let _ = &filtered;
 
     let rows = container(scroll::scrollable(tokens, body).width(Fill)).width(Fill);
 
-    column![filter_row(tokens, state, state.runs), rows]
+    column![filter_row(tokens, state), rows]
         .spacing(spacing::MD)
         .width(Fill)
         .into()
 }
 
 /// The four filter pills plus the refresh button.
-fn filter_row<'a>(
-    tokens: &'a Tokens,
-    state: RunsView<'a>,
-    runs: &'a [RunDetail],
-) -> El<'a> {
+fn filter_row<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
     let mut pills = row![].spacing(radii::XS);
     for filter in FILTERS {
         pills = pills.push(pill(
@@ -114,7 +114,7 @@ fn filter_row<'a>(
             state.locale,
             state.filter,
             filter,
-            count_for(runs, filter),
+            count_for(state.counts, filter),
         ));
     }
 
@@ -136,13 +136,30 @@ fn filter_row<'a>(
     .into()
 }
 
+/// The "load more" button at the bottom of the list (step 9-8a): the loaded
+/// pages hold fewer runs than the filter matches. Disabled while its page is
+/// in flight, so a double click cannot load the same page twice.
+fn load_more<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
+    let on_press = if state.loading_more {
+        None
+    } else {
+        Some(Message::LoadMoreRuns)
+    };
+    let label = tr(state.locale, "Load more");
+    container(
+        buttons::button_widget(tokens, label, buttons::Variant::Ghost, on_press),
+    )
+    .width(Fill)
+    .into()
+}
+
 /// One filter pill with its count badge.
 fn pill<'a>(
     tokens: &'a Tokens,
     locale: Locale,
     active: RunsFilter,
     filter: RunsFilter,
-    count: usize,
+    count: u32,
 ) -> El<'a> {
     let is_active = active == filter;
 
@@ -214,7 +231,7 @@ fn pill<'a>(
 /// One run row: status dot, rule name, status pill, file name, relative time.
 ///
 /// Every string the row renders is cloned into the widget tree, so the element
-/// does not borrow from `run` and the caller's filtered list can be a local.
+/// does not borrow from `run` and the caller's list can be a local.
 fn run_row<'a>(tokens: &'a Tokens, state: RunsView<'a>, run: &RunDetail) -> El<'a> {
     let status = RunStatus::parse(&run.summary.status);
     let name = run
