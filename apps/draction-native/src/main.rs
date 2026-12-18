@@ -61,11 +61,24 @@ fn boot() -> (App, Task<Message>) {
 
     let bootstrap = Task::perform(
         async {
-            draction_app_core::DractionRuntime::bootstrap()
-                .await
-                .map_err(|e| e.to_string())
+            match draction_app_core::DractionRuntime::bootstrap().await {
+                Ok(runtime) => Message::Bootstrapped(Ok(runtime)),
+                // A second instance: ask the running one to show its window,
+                // then exit.
+                Err(e) if matches!(
+                    e.downcast_ref::<draction_app_core::LockError>(),
+                    Some(draction_app_core::LockError::AlreadyRunning { .. })
+                ) => match handoff_to_running_instance().await {
+                    Ok(()) => {
+                        tracing::info!("Handed over to the running instance; exiting");
+                        std::process::exit(0);
+                    }
+                    Err(he) => Message::Bootstrapped(Err(he.to_string())),
+                },
+                Err(e) => Message::Bootstrapped(Err(e.to_string())),
+            }
         },
-        Message::Bootstrapped,
+        |message| message,
     );
 
     // The OS theme mode, so `"system"` resolves to light or dark at once.
@@ -75,6 +88,13 @@ fn boot() -> (App, Task<Message>) {
         App::with_window(window_id),
         Task::batch([bootstrap, system_theme, opened.discard()]),
     )
+}
+
+/// Ask the running instance — found through the lifecycle state file — to
+/// show its window. The second instance exits once the request lands.
+async fn handoff_to_running_instance() -> anyhow::Result<()> {
+    let base_dir = draction_app_core::single_instance::resolve_base_dir()?;
+    draction_app_core::single_instance::request_show_window(&base_dir).await
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {

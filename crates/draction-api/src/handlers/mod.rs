@@ -1,3 +1,4 @@
+pub mod app;
 pub mod rules;
 pub mod workflows;
 pub mod runs;

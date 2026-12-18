@@ -12,16 +12,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 pub mod rules;
 pub mod runs;
 pub mod settings_ops;
+pub mod single_instance;
 pub mod store;
 pub mod undo;
 pub mod watcher;
 
+pub use draction_lifecycle::lock::LockError;
 pub use runs::{RunDetail, RunOutcome};
 pub use undo::UndoPath;
 
@@ -36,6 +39,12 @@ pub struct DractionRuntime {
     pub undo_stack: Arc<Mutex<UndoStack>>,
     pub auth_token: String,
     pub auth_token_cell: Arc<RwLock<String>>,
+    /// The single-instance lock file, held for the runtime's whole life.
+    ///
+    /// The advisory lock lives as long as this file (and the process); the OS
+    /// releases it on exit, so a crash never blocks the next start. Dropping
+    /// the last clone releases it.
+    pub lock_file: Arc<File>,
 }
 
 impl fmt::Debug for DractionRuntime {
@@ -129,9 +138,14 @@ impl DractionRuntime {
             .await
             .with_context(|| format!("Create {}", base_dir.display()))?;
 
+        // The lock file is kept for the runtime's whole life: dropping it
+        // would release the advisory lock while the app still runs.
         let lock_path = base_dir.join(".lock");
-        draction_lifecycle::lock::acquire_lock(&lock_path)
-            .with_context(|| format!("Acquire lock at {}", lock_path.display()))?;
+        let lock_file = Arc::new(
+            draction_lifecycle::lock::acquire_lock(&lock_path)
+                .map_err(anyhow::Error::new)
+                .with_context(|| format!("Acquire lock at {}", lock_path.display()))?,
+        );
 
         let db = Arc::new(DractionDb::open(&base_dir.join("draction.db"))?);
         db.mark_running_as_failed()?;
@@ -155,6 +169,17 @@ impl DractionRuntime {
 
         let api_port = draction_api::start_server(start_port, state).await?;
 
+        // The lifecycle state file: a second instance reads the port from it
+        // to hand over (see `single_instance`).
+        let state_path = base_dir.join("state.json");
+        let lifecycle_state = draction_lifecycle::state_file::AppState {
+            pid: std::process::id(),
+            port: api_port,
+            last_seen: Utc::now().to_rfc3339(),
+        };
+        draction_lifecycle::state_file::write_state(&state_path, &lifecycle_state)
+            .with_context(|| format!("Write state file at {}", state_path.display()))?;
+
         // Build runtime and spawn the watcher path consumer
         let runtime = Self {
             base_dir,
@@ -164,6 +189,7 @@ impl DractionRuntime {
             undo_stack,
             auth_token,
             auth_token_cell,
+            lock_file,
         };
 
         let consumer_runtime = runtime.clone();

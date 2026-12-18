@@ -25,6 +25,8 @@ pub fn build_router(state: AppState) -> Router {
         // Watcher
         .route("/api/v1/watcher/start", post(crate::handlers::watcher::start_watcher))
         .route("/api/v1/watcher/stop", post(crate::handlers::watcher::stop_watcher))
+        // App (second-instance hand-over)
+        .route("/api/v1/app/show", post(crate::handlers::app::show))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::middleware::auth::bearer_auth,

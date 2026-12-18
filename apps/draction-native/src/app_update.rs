@@ -429,6 +429,13 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             if event_type.starts_with("RUN_") || event_type == "UNDO_DONE" {
                 task = state.refresh();
             }
+            // A second instance asked the running one to show its window.
+            if event_type == "UI_SHOW" {
+                tracing::info!("UI_SHOW received: bringing the main window forward");
+                if let Some(main) = state.window_id {
+                    task = iced::window::gain_focus(main);
+                }
+            }
             // The overlay reacts to the bus while its window is open.
             if state.overlay.window_id.is_some() {
                 match event_type.as_str() {

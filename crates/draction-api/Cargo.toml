@@ -25,3 +25,5 @@ notify = { version = "6", features = ["macos_kqueue"] }
 [dev-dependencies]
 tempfile = "3"
 reqwest = { version = "0.12", features = ["json"] }
+# `ServiceExt::oneshot` drives the router in handler tests.
+tower = { version = "0.5", features = ["util"] }

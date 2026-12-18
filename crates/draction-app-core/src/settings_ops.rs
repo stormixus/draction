@@ -281,10 +281,14 @@ mod tests {
         assert_eq!(ttl, 1, "a zero window would expire every entry instantly");
     }
 
-    /// A runtime without bootstrap: no lock, no API server, just the pieces
-    /// `erase_runtime_data` touches.
+    /// A runtime without bootstrap: no API server, just the pieces
+    /// `erase_runtime_data` touches. The lock file mirrors bootstrap's.
     fn runtime_at(base: PathBuf) -> DractionRuntime {
         let db = Arc::new(DractionDb::open(&base.join("draction.db")).expect("open test db"));
+        let lock_file = Arc::new(
+            draction_lifecycle::lock::acquire_lock(&base.join(".lock"))
+                .expect("acquire the test lock"),
+        );
         DractionRuntime {
             base_dir: base,
             api_port: 0,
@@ -293,6 +297,7 @@ mod tests {
             undo_stack: Arc::new(Mutex::new(UndoStack::new())),
             auth_token: "test-token".to_string(),
             auth_token_cell: Arc::new(RwLock::new("test-token".to_string())),
+            lock_file,
         }
     }
 
