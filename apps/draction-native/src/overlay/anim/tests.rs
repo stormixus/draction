@@ -228,6 +228,19 @@ fn blink_intervals_stay_in_bounds() {
     }
 }
 
+/// A fresh animator in idle shows its frame at full opacity: with
+/// `frame == prev_frame` there is nothing to blend, so the crossfade is
+/// complete even at t = 0 (the view draws the single frame at `crossfade`).
+#[test]
+fn a_fresh_idle_animator_is_visible_at_t_zero() {
+    let mut animator = Animator::new(config(), 7);
+    animator.reset(State::Idle, Duration::ZERO);
+    let pose = animator.tick(Duration::ZERO);
+    assert_eq!(pose.frame, (0, 0));
+    assert_eq!(pose.prev_frame, pose.frame);
+    assert_eq!(pose.crossfade, 1.0);
+}
+
 /// With `file_type_munch` on, the chew frames follow the first file's type:
 /// folder row 2, pdf row 3, doc row 4, ppt row 5.
 #[test]

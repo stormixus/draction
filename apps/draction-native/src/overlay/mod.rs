@@ -13,6 +13,7 @@ pub mod anim;
 pub mod behavior;
 pub mod phrases;
 pub mod platform;
+pub mod poses;
 pub mod position;
 pub mod preview;
 pub mod sprite;
@@ -25,7 +26,9 @@ use behavior::{DropFlow, Personality, Phase};
 use crate::i18n::Locale;
 
 /// The overlay's RNG seed, so the blink and idle-act timing is reproducible.
-const OVERLAY_SEED: u64 = 0x0044_5241_4b59;
+/// The pose sampler (`poses`) uses the same seed, so the contact sheet shows
+/// the same blink timing the window would.
+pub(crate) const OVERLAY_SEED: u64 = 0x0044_5241_4b59;
 
 /// The overlay window's base size in logical pixels, per the spec (300x300).
 /// `draky_size` scales it.

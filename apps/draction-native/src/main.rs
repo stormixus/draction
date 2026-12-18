@@ -16,6 +16,7 @@ mod logging;
 mod overlay;
 mod shell;
 mod snapshot;
+mod snapshot_sheet;
 mod theme;
 mod views;
 mod widgets;
@@ -81,9 +82,17 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
 }
 
 fn view(state: &App, window: window::Id) -> Element<'_, Message> {
-    // The overlay window draws Draky; every other window draws the shell.
+    // The overlay window draws Draky; the snapshot sheet window draws the
+    // contact sheet; every other window draws the shell.
     if state.overlay.window_id == Some(window) {
         crate::overlay::view::view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.sheet_window)
+        == Some(window)
+    {
+        crate::snapshot_sheet::view()
     } else {
         shell::view(state, state.tokens())
     }

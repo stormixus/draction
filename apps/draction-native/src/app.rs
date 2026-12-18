@@ -503,6 +503,8 @@ pub enum Message {
     SnapshotCapture,
     /// Snapshot mode: a screenshot arrived; save it and continue.
     SnapshotShot(iced::window::Screenshot),
+    /// Snapshot mode: the contact-sheet window finished opening.
+    SnapshotSheetOpened,
 }
 
 /// The result of an undo, surfaced in the toast.

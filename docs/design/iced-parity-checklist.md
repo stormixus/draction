@@ -724,4 +724,81 @@ These features are mentioned in the task or spec but are not implemented in the 
 
 ## Animation and design decisions
 
-One-line intro: The iced port should replicate the React app's visual design (colors, spacing, typography, motion) as closely as iced's widget system allows, prioritizing functional parity over pixel-perfect animation reproduction; sprite animations can use iced's image widget with frame cycling via timers, and transitions can use iced's animation system or simple state-driven rendering.
+The iced port reproduces the React overlay's motion with a pure-Rust spring engine
+(`apps/draction-native/src/overlay/anim/`) instead of React's CSS keyframes: every
+channel (`sy`, `rot`, `dx`, `dy`, `glow`) is a damped spring integrated with a fixed
+1/120 s substep, so a state change continues from the current pose and velocity and
+never jumps. Frames crossfade over 60 ms; `sx` follows from `sy` by volume
+preservation (`sx = 1/sqrt(sy)`); the view plants the feet (bottom anchor), so the
+squash/stretch pivot stays on the ground. The settings previews and the overlay
+window share one sprite component (`widgets/draction_sprite.rs`), and the snapshot
+contact sheet (`overlay-poses.png`) renders the same code.
+
+### State table
+
+| State | Trigger | Frames (row, col) | Spring targets | Time box |
+|---|---|---|---|---|
+| idle | default | [0,0]; blink [0,3]/[0,4] (70 ms each) every 2.5-6 s, 15% double; idle act every 12-25 s (look [0,5..7], or stretch) | breathing sy 1 ± 0.018 (3.2 s period), dy bob 2 px quarter-phase lag | none |
+| hover | a file over the window | mouth opens [1,1]→[1,4] at 60 ms, then loops [1,4..7] at 110 ms | 90 ms crouch sy 0.92, then sy 1.07; lean rot 3° | none |
+| eating | a drop | typed chew (folder [2,x], pdf [3,x], doc [4,x], ppt [5,x]: cols 0-3 once, then loop 4-6) or generic [2,4..6] at 95 ms | gulp sy 0.86 (100 ms), then chew pulse sy 1 ± 0.035 | ≥ 900 ms visible |
+| success | ingest success | burp [7,3] 180 ms, [7,4] 260 ms, [7,5] 420 ms (kickback dx -5 px, rot -4°), [7,6] 700 ms with two decaying hops; burp off: [7,6] + one hop | sy 1.08 on the puff; hops dy -14/-5 px with a landing squash | 1.56 s (0.7 s burp off) |
+| fail | ingest failure | [0,0] only | shake dx 9·e^(-5t)·sin(2π·7t), droop sy 0.95 after 300 ms | 1.5 s |
+| too_big | file over the size limit | [6,0..3] at 150 ms, strain hold, then [6,4..6] at 100 ms | strain tremble dx ±2 px at 12 Hz inside 0.6-0.9 s | 1.2 s |
+| sleep | 5 min without activity | [0,4] | breathing sy 1 ± 0.03 (5.5 s period) | none |
+| wave | launch / overlay open | [0,5..7] cycling at 140 ms | sway rot ±5° (0.8 s period) | 1.6 s |
+
+`reduce_motion` replaces all of it with one static key frame per state
+(`anim::static_pose`): no springs, no bob, no shake, no crossfade, no tick.
+
+### Spring constants
+
+- `STIFFNESS = 200`, `DAMPING = 24` (`anim/spring.rs`). Critical damping would be
+  2·√200 ≈ 28.3; 24 sits just below it so hops overshoot slightly, and the natural
+  frequency (~2.2 Hz) stays far above the idle breathing rate (0.31 Hz), so the
+  spring tracks the breathing sine almost exactly.
+- Fixed substep 1/120 s with the tick `dt` clamped to 50 ms: deterministic and
+  stable at k = 200 (semi-implicit Euler), and a long stall degrades into slow
+  motion instead of a jump.
+- Frame crossfade 60 ms; eating minimum 900 ms; toast entrance 180 ms.
+
+### Reasons
+
+- Springs instead of keyframes: the spec requires a state change to "always
+  continue from the current pose and velocity and never jump"; a keyframe timeline
+  cannot do that across arbitrary interruption times.
+- One engine with no iced types: it is unit-tested without a window (pose
+  continuity across every state pair, volume preservation, blink bounds), and the
+  same engine drives the settings previews, the overlay window and the contact
+  sheet.
+- Bottom-anchored view: the engine scales about the centre; the view plants the
+  bottom edge so the feet stay on the ground during squash and stretch.
+
+### Deviations from React / the spec (recorded)
+
+- Idle CPU is above the ~5% target: 21.3% (debug) and 12.3% (release) of one core
+  over 20 s with the overlay idle (`ps`, temp `DRACTION_BASE_DIR`). Cause: iced
+  rebuilds every window's view on every message batch, so the overlay's 30 fps
+  tick re-renders the main shell 30 times a second. The tick rate is a decision
+  still open (4-3 deviation 1); ~100 ms would reach the target but make
+  wave/hover choppy.
+- The sleep "z Z" float and the `glow` channel are not rendered: the engine
+  computes both, but the overlay view draws neither (no glow tint, no floating
+  letters). Closed eyes and slow breathing carry the sleep state.
+- The clamp and corner snap assume the monitor origin is (0, 0), because
+  `window::monitor_size` returns only the size.
+- Double click: the first press starts a harmless modal window drag (no movement);
+  the second press within 300 ms focuses the main window.
+- The settings previews drive only idle and wave; the overlay window drives all
+  eight states. The About preview shows a one-shot wave then idle breathing
+  (React loops the wave), and its sprite is 96 px inside the 110 px frame box.
+- The overlay toast rests at the window's bottom edge and overlaps the sprite's
+  lower area (React sits it below a centred sprite); the eating percent sits at
+  the top under the reaction bubble (React: bottom-16).
+- The overlay cannot tell a watched-folder `EVENT_INGESTED` from a main-window
+  drop, so when idle it reacts to both with the short eat+burp.
+- The sprite base is 240 px inside the 300 px window (React uses a 220×240 box).
+- Snapshot mode: iced loads image handles asynchronously (a worker thread decodes
+  and uploads them), and a window only draws the frames that are in the cache at
+  draw time. The contact-sheet window therefore gets a 2.5 s settle and a redraw
+  tick; without them most frames would still be uploading when the screenshot is
+  taken.

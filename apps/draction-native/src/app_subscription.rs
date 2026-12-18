@@ -141,6 +141,14 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
         subs.push(tick_subscription());
     }
 
+    // Snapshot mode: the contact-sheet window has no animation of its own,
+    // but sprite frames load asynchronously (iced's image worker), and a
+    // window only draws what is in the cache at draw time. A fast tick keeps
+    // every window redrawing so the uploads land before the capture.
+    if state.snapshot.is_some() {
+        subs.push(snapshot_tick_subscription());
+    }
+
     // The event bus drives live updates.
     if let Some(runtime) = &state.runtime {
         subs.push(event_bus_subscription(runtime));
@@ -161,6 +169,17 @@ fn tick_subscription() -> iced::Subscription<Message> {
     iced::Subscription::run(|| {
         futures::stream::unfold((), |_| async {
             tokio::time::sleep(TICK_INTERVAL).await;
+            Some((Message::Tick, ()))
+        })
+    })
+}
+
+/// A stream that yields [`Message::Tick`] at the frame rate while snapshot
+/// mode runs, so every window redraws while the image worker uploads.
+fn snapshot_tick_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(PREVIEW_FRAME_INTERVAL).await;
             Some((Message::Tick, ()))
         })
     })

@@ -237,10 +237,17 @@ impl Animator {
             self.frame = frame;
             self.crossfade_start = now;
         }
-        let crossfade = (now.saturating_sub(self.crossfade_start)
-            .as_secs_f32()
-            / CROSSFADE)
-            .clamp(0.0, 1.0);
+        // With nothing to blend (`frame == prev_frame`, the fresh-animator
+        // case) the blend is complete, so the frame shows at full opacity
+        // instead of fading in from an empty previous frame.
+        let crossfade = if self.frame == self.prev_frame {
+            1.0
+        } else {
+            (now.saturating_sub(self.crossfade_start)
+                .as_secs_f32()
+                / CROSSFADE)
+                .clamp(0.0, 1.0)
+        };
 
         // Volume-preserving squash/stretch; the feet stay planted in the view.
         let sy = self.sy.position.max(0.05);

@@ -51,13 +51,12 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             sync_log_level(state);
 
             // Snapshot mode takes over once the settings are in memory: the
-            // first shot is applied and the capture sequence starts. It only
-            // exercises the main window, so the overlay stays closed.
+            // first shot is applied and the capture sequence starts. After the
+            // pane shots it renders the Draky contact sheet and screenshots
+            // the overlay window.
             if let Some(dir) = crate::snapshot::dir_from_env() {
                 tracing::info!(dir = %dir.display(), "snapshot mode starting");
-                state.snapshot = Some(crate::snapshot::Run { dir, index: 0 });
-                crate::snapshot::apply(state, &crate::snapshot::SHOTS[0]);
-                return snapshot_settle();
+                return crate::snapshot::start(state, dir);
             }
 
             // The overlay opens at start when the settings ask for it.
@@ -469,54 +468,13 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
 
         Message::KeyPressed(shortcut) => handle_shortcut(state, shortcut),
 
-        Message::SnapshotCapture => {
-            let Some(window_id) = state.window_id else {
-                tracing::error!("snapshot capture without a window id");
-                return iced::Task::none();
-            };
-            iced::window::screenshot(window_id).map(Message::SnapshotShot)
-        }
-
-        Message::SnapshotShot(screenshot) => {
-            let Some((dir, index)) = state
-                .snapshot
-                .as_ref()
-                .map(|run| (run.dir.clone(), run.index))
-            else {
-                return iced::Task::none();
-            };
-
-            let name = crate::snapshot::file_name(&crate::snapshot::SHOTS[index]);
-            if let Err(error) = crate::snapshot::save(&dir, &screenshot, &name) {
-                tracing::error!(%error, %name, "snapshot save failed");
-                std::process::exit(1);
-            }
-            tracing::info!(%name, "snapshot saved");
-
-            let next = index + 1;
-            if next < crate::snapshot::SHOTS.len() {
-                if let Some(run) = state.snapshot.as_mut() {
-                    run.index = next;
-                }
-                crate::snapshot::apply(state, &crate::snapshot::SHOTS[next]);
-                return snapshot_settle();
-            }
-
-            tracing::info!("snapshot mode complete");
-            std::process::exit(0);
-        }
+        Message::SnapshotCapture => crate::snapshot::capture(state),
+        Message::SnapshotShot(screenshot) => crate::snapshot::shot(state, &screenshot),
+        Message::SnapshotSheetOpened => crate::snapshot::sheet_opened(),
     }
 }
 
-/// Snapshot mode: wait for the new pane to render, then capture.
-fn snapshot_settle() -> iced::Task<Message> {
-    iced::Task::perform(
-        async {
-            tokio::time::sleep(crate::snapshot::RENDER_SETTLE).await;
-        },
-        |_| Message::SnapshotCapture,
-    )
-}
+
 
 impl App {
     /// Load persisted settings.
@@ -1173,10 +1131,18 @@ fn overlay_window_opened(state: &mut App) -> iced::Task<Message> {
     // The overlay greets with a wave each time it opens, mirroring React's
     // wave-on-mount.
     state.overlay.greet();
-    iced::Task::batch([
+    let tweaks = iced::Task::batch([
         platform::apply(overlay).discard(),
         iced::window::monitor_size(overlay).map(Message::OverlayMonitorSize),
-    ])
+    ]);
+    // Snapshot mode: capture the overlay window once it has rendered.
+    if matches!(
+        state.snapshot.as_ref().map(|run| &run.stage),
+        Some(crate::snapshot::Stage::Overlay)
+    ) {
+        return iced::Task::batch([tweaks, crate::snapshot::settle()]);
+    }
+    tweaks
 }
 
 /// The drag has been still long enough: clamp to the monitor, then snap to the
@@ -1238,7 +1204,8 @@ fn overlay_snap_step(state: &mut App) -> iced::Task<Message> {
 }
 
 /// Open the overlay window at the persisted position, or the default.
-fn open_overlay(state: &mut App) -> iced::Task<Message> {
+/// Crate-visible: the snapshot flow opens it for the overlay screenshot.
+pub(crate) fn open_overlay(state: &mut App) -> iced::Task<Message> {
     if state.overlay.window_id.is_some() {
         return iced::Task::none();
     }

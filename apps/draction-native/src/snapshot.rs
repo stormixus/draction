@@ -1,7 +1,8 @@
 //! Snapshot mode — `DRACTION_SNAPSHOT_DIR` set turns the app into a
 //! screenshot tool: every pane in the required theme and locale is rendered,
-//! saved as `<dir>/<pane>-<theme>-<lang>.png`, and the process exits with
-//! code 0.
+//! saved as `<dir>/<pane>-<theme>-<lang>.png`, then the Draky contact sheet
+//! (`overlay-poses.png`) and one real screenshot of the overlay window
+//! (`overlay-window.png`) are saved, and the process exits with code 0.
 //!
 //! The theme and locale overrides live in memory only; the settings on disk
 //! are never touched, so a snapshot run cannot change the user's preferences.
@@ -11,13 +12,19 @@ use std::time::Duration;
 
 use iced::window::Screenshot;
 
-use crate::app::App;
+use crate::app::{App, Message};
 use crate::widgets::nav_item::Pane;
 
 /// How long the app waits after a state change before capturing, so the new
 /// pane has actually been rendered. Snapshot mode is a diagnostic tool; a
 /// fixed settle time is honest enough for it.
 pub const RENDER_SETTLE: Duration = Duration::from_millis(500);
+
+/// How long the contact-sheet window gets before its capture: the sheet draws
+/// ~30 sprite frames, and iced loads image handles asynchronously (a worker
+/// thread decodes and uploads them), so the window needs the extra time — and
+/// the redraw tick — for every frame to land before the screenshot.
+pub const POSES_SETTLE: Duration = Duration::from_millis(2500);
 
 /// One screenshot: the pane to show and the theme/locale to force.
 pub struct Shot {
@@ -45,12 +52,30 @@ pub const SHOTS: [Shot; 11] = [
     Shot { pane: Pane::General, theme: "light", lang: "en" },
 ];
 
-/// Snapshot mode state: the output directory and the next shot to take.
+/// The contact sheet's file name.
+pub const POSES_FILE: &str = "overlay-poses.png";
+/// The overlay window screenshot's file name.
+pub const WINDOW_FILE: &str = "overlay-window.png";
+
+/// Which snapshot stage is running.
+#[derive(Debug, Clone)]
+pub enum Stage {
+    /// The pane shots; the index into [`SHOTS`] of the next shot.
+    Panes { index: usize },
+    /// The contact-sheet window is open; capture it next.
+    Sheet,
+    /// The overlay window is open; capture it next.
+    Overlay,
+}
+
+/// Snapshot mode state: the output directory, the stage and the sheet window.
 pub struct Run {
     /// Where the PNGs go.
     pub dir: PathBuf,
-    /// Index into [`SHOTS`] of the next shot.
-    pub index: usize,
+    /// The current stage.
+    pub stage: Stage,
+    /// The contact-sheet window, once opened.
+    pub sheet_window: Option<iced::window::Id>,
 }
 
 /// The snapshot directory from `DRACTION_SNAPSHOT_DIR`, if set and non-empty.
@@ -80,6 +105,137 @@ fn pane_slug(pane: Pane) -> &'static str {
         Pane::Advanced => "advanced",
         Pane::About => "about",
     }
+}
+
+/// Which stage a capture belongs to, copied out of the run so the borrow of
+/// `state.snapshot` ends before the state is mutated.
+enum Captured {
+    /// A pane shot; the index into [`SHOTS`].
+    Pane(usize),
+    /// The contact sheet.
+    Sheet,
+    /// The overlay window.
+    Overlay,
+}
+
+/// Snapshot mode: start the capture sequence with the first shot.
+pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
+    state.snapshot = Some(Run {
+        dir,
+        stage: Stage::Panes { index: 0 },
+        sheet_window: None,
+    });
+    apply(state, &SHOTS[0]);
+    settle()
+}
+
+/// Snapshot mode: capture the window the current stage targets.
+pub fn capture(state: &App) -> iced::Task<Message> {
+    let Some(window_id) = target(state) else {
+        tracing::error!("snapshot capture without a window id");
+        return iced::Task::none();
+    };
+    iced::window::screenshot(window_id).map(Message::SnapshotShot)
+}
+
+/// Snapshot mode: a screenshot arrived; save it and continue to the next
+/// stage.
+pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
+    let Some(run) = state.snapshot.as_ref() else {
+        return iced::Task::none();
+    };
+    let dir = run.dir.clone();
+    let captured = match &run.stage {
+        Stage::Panes { index } => Captured::Pane(*index),
+        Stage::Sheet => Captured::Sheet,
+        Stage::Overlay => Captured::Overlay,
+    };
+
+    match captured {
+        Captured::Pane(index) => {
+            let name = file_name(&SHOTS[index]);
+            save_shot(&dir, screenshot, &name);
+
+            let next = index + 1;
+            if next < SHOTS.len() {
+                if let Some(run) = state.snapshot.as_mut() {
+                    run.stage = Stage::Panes { index: next };
+                }
+                apply(state, &SHOTS[next]);
+                return settle();
+            }
+            // Every pane is saved: render the contact sheet next.
+            if let Some(run) = state.snapshot.as_mut() {
+                run.stage = Stage::Sheet;
+            }
+            open_sheet(state)
+        }
+        Captured::Sheet => {
+            save_shot(&dir, screenshot, POSES_FILE);
+            if let Some(run) = state.snapshot.as_mut() {
+                run.stage = Stage::Overlay;
+            }
+            // The overlay greets with a wave when it opens; the capture
+            // follows once it has rendered.
+            crate::app_update::open_overlay(state)
+        }
+        Captured::Overlay => {
+            save_shot(&dir, screenshot, WINDOW_FILE);
+            tracing::info!("snapshot mode complete");
+            std::process::exit(0);
+        }
+    }
+}
+
+/// Snapshot mode: the contact-sheet window finished opening.
+pub fn sheet_opened() -> iced::Task<Message> {
+    settle_with(POSES_SETTLE)
+}
+
+/// Snapshot mode: wait for the window to render, then capture.
+pub fn settle() -> iced::Task<Message> {
+    settle_with(RENDER_SETTLE)
+}
+
+/// Snapshot mode: wait `duration` for the window to render, then capture.
+fn settle_with(duration: Duration) -> iced::Task<Message> {
+    iced::Task::perform(
+        async move {
+            tokio::time::sleep(duration).await;
+        },
+        |_| Message::SnapshotCapture,
+    )
+}
+
+/// Save `screenshot` as `name`, exiting on a write failure.
+fn save_shot(dir: &Path, screenshot: &Screenshot, name: &str) {
+    if let Err(error) = save(dir, screenshot, name) {
+        tracing::error!(%error, %name, "snapshot save failed");
+        std::process::exit(1);
+    }
+    tracing::info!(%name, "snapshot saved");
+}
+
+/// The window the current snapshot stage captures.
+fn target(state: &App) -> Option<iced::window::Id> {
+    let run = state.snapshot.as_ref()?;
+    match run.stage {
+        Stage::Panes { .. } => state.window_id,
+        Stage::Sheet => run.sheet_window,
+        Stage::Overlay => state.overlay.window_id,
+    }
+}
+
+/// Open the contact-sheet window, sized to the sheet layout.
+fn open_sheet(state: &mut App) -> iced::Task<Message> {
+    let (id, opened) = iced::window::open(iced::window::Settings {
+        size: crate::snapshot_sheet::window_size(),
+        ..iced::window::Settings::default()
+    });
+    if let Some(run) = state.snapshot.as_mut() {
+        run.sheet_window = Some(id);
+    }
+    opened.map(|_| Message::SnapshotSheetOpened)
 }
 
 /// Apply a shot's pane, theme and locale to the app — in memory only, so no

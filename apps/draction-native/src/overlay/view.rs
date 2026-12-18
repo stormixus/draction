@@ -188,6 +188,13 @@ fn toast_layer<'a>(
     .into()
 }
 
+/// Render `pose` in a `cell` x `cell` box for the snapshot contact sheet: the
+/// same bottom-anchored sprite the overlay window draws, at 80% of the cell
+/// (the overlay's sprite-to-window ratio).
+pub fn pose_cell(pose: &Pose, cell: f32) -> El<'static> {
+    overlay_sprite(pose, cell * 0.8, cell)
+}
+
 /// Render `pose` as a sprite anchored at the bottom of a `window` px box.
 ///
 /// The image is stretched to `base * sx` by `base * sy` with
