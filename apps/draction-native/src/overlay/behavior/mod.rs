@@ -74,6 +74,9 @@ pub enum Verdict {
         /// The first rejection or error message, if there is one.
         message: Option<String>,
     },
+    /// The user cancelled the batch (a declined confirmation): information,
+    /// not a failure. Draky returns to idle without a reaction (step 7-3).
+    Cancelled,
 }
 
 impl Verdict {
@@ -88,6 +91,8 @@ impl Verdict {
             Self::Success { .. } => Phase::Success,
             Self::TooBig => Phase::TooBig,
             Self::Partial { .. } | Self::Failed { .. } => Phase::Fail,
+            // A cancelled batch is not a failure: back to idle, no reaction.
+            Self::Cancelled => Phase::Idle,
         }
     }
 }
@@ -279,6 +284,17 @@ impl DropFlow {
             self.pending = None;
             self.eating_started = None;
         }
+    }
+
+    /// The user cancelled the batch (a declined confirmation): leave eating at
+    /// once and return to idle, bypassing the eating minimum — the user said
+    /// stop, so the chew is not protected. Clears the pending verdict and the
+    /// `RUN_FAILED` veto (step 7-3).
+    pub fn cancel(&mut self) {
+        self.phase = Phase::Idle;
+        self.pending = None;
+        self.eating_started = None;
+        self.run_failed = false;
     }
 
     /// A watched-folder ingest (`EVENT_INGESTED` with no local drop): a short

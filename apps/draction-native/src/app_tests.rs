@@ -1484,4 +1484,35 @@ mod tests {
         overlay.set_waiting_confirmation(false);
         assert_eq!(overlay.state(), DrakyState::Eating, "eating resumes");
     }
+
+    /// A cancelled batch (the user declined the confirmation) returns Draky to
+    /// idle at once — no fail reaction, no outcome toast (step 7-3).
+    #[test]
+    fn a_cancelled_batch_returns_draky_to_idle_without_a_fail_reaction() {
+        use crate::i18n::Locale;
+        use crate::overlay::anim::State as DrakyState;
+        use crate::overlay::behavior::{Personality, Verdict};
+
+        let mut overlay = crate::overlay::Overlay::new(crate::overlay::anim::Config::default());
+        let generation = overlay.drop_started(
+            std::path::Path::new("/tmp/a.txt"),
+            false,
+            Personality::default(),
+            Locale::default(),
+        );
+        assert_eq!(overlay.state(), DrakyState::Eating);
+        assert!(overlay.bubble.is_some(), "the drop shows a reaction bubble");
+
+        overlay.ingest_finished(
+            generation,
+            Verdict::Cancelled,
+            Personality::default(),
+            Locale::default(),
+            true,
+            true,
+        );
+        assert_eq!(overlay.state(), DrakyState::Idle, "a cancel must not fail");
+        assert!(overlay.toast.is_none(), "a cancel shows no outcome toast");
+        assert!(overlay.bubble.is_none(), "a cancel clears the reaction bubble");
+    }
 }

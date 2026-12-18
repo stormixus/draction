@@ -127,8 +127,13 @@ impl DractionRuntime {
         workflow: &Workflow,
         work_dir: &Path,
     ) -> Result<RunOutcome> {
-        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, true, None)
-            .await
+        let outcome = self
+            .execute_run_inner(run_id, event_id, rule, workflow, work_dir, true, None)
+            .await;
+        // The one automatic retry consumed the approval, whatever happened
+        // (step 7-3): the key must not outlive the retry it exists for.
+        self.clear_confirmation_approved(event_id, &rule.id, &workflow.id);
+        outcome
     }
 
     /// [`execute_run`](Self::execute_run) with the file's ingest permit (step
@@ -304,6 +309,10 @@ impl DractionRuntime {
                         "artifacts": artifacts_payload,
                     }),
                 });
+
+                // The run the approval was for succeeded: forget it, so the
+                // approved set does not grow for the life of the app (7-3).
+                self.clear_confirmation_approved(event_id, &rule.id, &workflow.id);
 
                 Ok(RunOutcome {
                     run_id: Some(run_id.to_string()),
@@ -745,7 +754,8 @@ mod tests {
     }
 
     /// After an approval the automatic retry of the same run does not ask
-    /// again, but a manual retry does (step 7-2).
+    /// again, but a manual retry does (step 7-2). The one automatic retry
+    /// consumes the approval (step 7-3).
     #[tokio::test]
     async fn the_auto_retry_skips_the_confirmation_a_manual_retry_asks() {
         let (_tmp, runtime, base, system) = confirm_setup();
@@ -753,7 +763,89 @@ mod tests {
         let rule = move_rule();
         let wf = move_to(&system);
 
-        // The first run asks; approve it.
+        // The first run asks; approve it. The move then fails because the
+        // source file does not exist, so the run fails and the approval stays
+        // for the automatic retry. The source folder is the Inbox root, which
+        // the scope check always allows.
+        std::fs::create_dir_all(base.join("Inbox")).unwrap();
+        let ghost = base.join("Inbox").join("ghost.txt");
+        let resolver_runtime = runtime.clone();
+        let resolver = tokio::spawn(async move {
+            for _ in 0..50_000 {
+                let pending = resolver_runtime.pending_confirmations();
+                if let Some(first) = pending.first() {
+                    resolver_runtime.resolve_confirmation(&first.id, true);
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the first run must ask for a confirmation");
+        });
+        let outcome = runtime
+            .execute_run("run_1", "evt_1", &rule, &wf, &ghost)
+            .await
+            .unwrap();
+        resolver.await.unwrap();
+        assert!(outcome.failed, "the move must fail on the missing source");
+        assert!(
+            runtime.confirmation_was_approved("evt_1", &rule.id, &wf.id),
+            "the approval stays after a failed run"
+        );
+
+        // The automatic retry (auto_retry=true) of the same key must not ask.
+        // It runs the same failing move; a confirmation would block, so a
+        // timeout turns a regression into a failure instead of a hang.
+        let auto = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            runtime.execute_run_auto_retry("run_2", "evt_1", &rule, &wf, &ghost),
+        )
+        .await
+        .expect("the automatic retry must not block on a confirmation");
+        assert!(auto.unwrap().failed, "the retry runs the same failing move");
+        assert!(
+            runtime.pending_confirmations().is_empty(),
+            "the automatic retry must not ask"
+        );
+        // The one automatic retry consumed the approval.
+        assert!(
+            !runtime.confirmation_was_approved("evt_1", &rule.id, &wf.id),
+            "the approval is removed after the one automatic retry"
+        );
+
+        // A manual retry (auto_retry=false) of the same key must ask again.
+        let manual_runtime = runtime.clone();
+        let manual = tokio::spawn(async move {
+            manual_runtime
+                .execute_run("run_3", "evt_1", &rule, &wf, &ghost)
+                .await
+        });
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            for _ in 0..50_000 {
+                if !runtime.pending_confirmations().is_empty() {
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+            false
+        })
+        .await
+        .expect("the manual retry must ask within the window");
+        assert!(asked, "the manual retry must ask for a confirmation");
+        // Decline it so the spawned run finishes.
+        let pending = runtime.pending_confirmations();
+        runtime.resolve_confirmation(&pending[0].id, false);
+        manual.await.unwrap().unwrap();
+    }
+
+    /// Step 7-3: the approval is removed once the run it approved succeeds, so
+    /// the approved set does not grow for the whole life of the app.
+    #[tokio::test]
+    async fn the_approval_is_removed_when_the_run_succeeds() {
+        let (_tmp, runtime, base, system) = confirm_setup();
+        runtime.enable_confirmations();
+        let rule = move_rule();
+        let wf = move_to(&system);
+
         let src = inbox_file(&base, "note.txt");
         let resolver_runtime = runtime.clone();
         let resolver = tokio::spawn(async move {
@@ -773,46 +865,9 @@ mod tests {
             .unwrap();
         resolver.await.unwrap();
         assert!(!outcome.failed, "the approved run must succeed");
-
-        // The automatic retry (auto_retry=true) of the same key must not ask.
-        // It moves a fresh file; a confirmation would block, so a timeout
-        // turns a regression into a failure instead of a hang.
-        let src2 = inbox_file(&base, "second.txt");
-        let auto = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            runtime.execute_run_auto_retry("run_2", "evt_1", &rule, &wf, &src2),
-        )
-        .await
-        .expect("the automatic retry must not block on a confirmation");
-        assert!(!auto.unwrap().failed, "the automatic retry must run");
         assert!(
-            runtime.pending_confirmations().is_empty(),
-            "the automatic retry must not ask"
+            !runtime.confirmation_was_approved("evt_1", &rule.id, &wf.id),
+            "the approval is removed when the run succeeds"
         );
-
-        // A manual retry (auto_retry=false) of the same key must ask again.
-        let src3 = inbox_file(&base, "third.txt");
-        let manual_runtime = runtime.clone();
-        let manual = tokio::spawn(async move {
-            manual_runtime
-                .execute_run("run_3", "evt_1", &rule, &wf, &src3)
-                .await
-        });
-        let asked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            for _ in 0..50_000 {
-                if !runtime.pending_confirmations().is_empty() {
-                    return true;
-                }
-                tokio::task::yield_now().await;
-            }
-            false
-        })
-        .await
-        .expect("the manual retry must ask within the window");
-        assert!(asked, "the manual retry must ask for a confirmation");
-        // Decline it so the spawned run finishes.
-        let pending = runtime.pending_confirmations();
-        runtime.resolve_confirmation(&pending[0].id, false);
-        manual.await.unwrap().unwrap();
     }
 }

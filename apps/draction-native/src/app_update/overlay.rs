@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use draction_app_core::IngestResult;
 
-use crate::app::{App, Message, draky_scale};
+use crate::app::{App, IngestError, Message, draky_scale};
 use crate::i18n::Locale;
 use crate::overlay::behavior::{self, Personality};
 use crate::overlay::platform;
@@ -88,6 +88,25 @@ pub(super) fn overlay_voice(state: &App) -> (Personality, Locale) {
     (personality, state.locale())
 }
 
+/// The message an ingest error carries into the overlay's fail phrase. A
+/// refusal is localized from its structured fields, never the core's English
+/// message (step 7-3).
+fn error_message(state: &App, error: &IngestError) -> String {
+    match error {
+        IngestError::Other(msg) => msg.clone(),
+        IngestError::ConfirmationRefused {
+            kind,
+            code,
+            file_count,
+        } => crate::i18n::confirmation_refused_toast(
+            state.locale(),
+            kind.as_str(),
+            code,
+            *file_count,
+        ),
+    }
+}
+
 /// Route an overlay drop's ingest result into the behavior flow: classify it,
 /// feed the flow (which enforces the eating minimum and the `RUN_FAILED` veto)
 /// and let the overlay show the outcome toast.
@@ -95,11 +114,18 @@ pub(super) fn ingest_finished(
     state: &mut App,
     generation: u64,
     dropped: usize,
-    result: Result<Vec<IngestResult>, String>,
+    result: Result<Vec<IngestResult>, IngestError>,
 ) -> iced::Task<Message> {
     let verdict = match &result {
         Ok(results) => behavior::classify(dropped, results),
-        Err(error) => behavior::classify_error(error),
+        // A user-cancelled batch is information, not a failure: Draky returns
+        // to idle without a fail reaction (step 7-3).
+        Err(IngestError::ConfirmationRefused { code, .. })
+            if *code == crate::safety_reason::CONFIRMATION_DECLINED =>
+        {
+            behavior::Verdict::Cancelled
+        }
+        Err(error) => behavior::classify_error(&error_message(state, error)),
     };
     let (personality, locale) = overlay_voice(state);
     let (toast_on_success, toast_on_failure) = state

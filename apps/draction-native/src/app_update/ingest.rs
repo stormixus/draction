@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use draction_app_core::IngestResult;
 
-use crate::app::{App, Message, RuleToggle, ToastAction, ToastTone, UndoOutcome};
+use crate::app::{App, IngestError, Message, RuleToggle, ToastAction, ToastTone, UndoOutcome};
 
 use super::{overlay, tray};
 
@@ -174,13 +174,36 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
                             .map(|s| s.toast_on_failure)
                             .unwrap_or(true);
                         if toast_on_failure {
-                            state.push_toast(
-                                error.clone(),
-                                None,
-                                ToastTone::Error,
-                                Duration::from_millis(6000),
-                                None,
-                            );
+                            // A user-cancelled batch is information, not an
+                            // error: a neutral toast for a decline, the error
+                            // treatment for an unavailable confirmation
+                            // (step 7-3). The message is built from the
+                            // structured refusal, never the core's English.
+                            let (message, tone) = match &error {
+                                IngestError::ConfirmationRefused {
+                                    kind,
+                                    code,
+                                    file_count,
+                                } => {
+                                    let declined =
+                                        *code == crate::safety_reason::CONFIRMATION_DECLINED;
+                                    (
+                                        crate::i18n::confirmation_refused_toast(
+                                            state.locale(),
+                                            kind.as_str(),
+                                            code,
+                                            *file_count,
+                                        ),
+                                        if declined {
+                                            ToastTone::Default
+                                        } else {
+                                            ToastTone::Error
+                                        },
+                                    )
+                                }
+                                IngestError::Other(msg) => (msg.clone(), ToastTone::Error),
+                            };
+                            state.push_toast(message, None, tone, Duration::from_millis(6000), None);
                         }
                         Some(iced::Task::none())
                     }
@@ -303,7 +326,16 @@ fn ingest_paths_tagged(
             runtime
                 .ingest_paths(paths, progress)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| match e.downcast_ref::<draction_app_core::ConfirmationRefused>() {
+                    // Keep the structured refusal so the toast is built from
+                    // its fields, not the core's English message (step 7-3).
+                    Some(refused) => IngestError::ConfirmationRefused {
+                        kind: refused.kind,
+                        code: refused.code,
+                        file_count: refused.file_count,
+                    },
+                    None => IngestError::Other(e.to_string()),
+                })
         },
         move |result| Message::IngestFinished(tag, result),
     )

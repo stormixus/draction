@@ -134,9 +134,11 @@ fn path_scopes<'a>(tokens: &'a Tokens, state: SafetyView<'a>) -> El<'a> {
     settings::section(
         tokens,
         tr(locale, "Path scopes"),
+        // Reading is not limited, only writing and moving; the Inbox is always
+        // allowed (step 7-3). The old React hint said "read or write".
         Some(tr(
             locale,
-            "Workflows can only read or write inside these roots.",
+            "Workflows can only write or move files inside these folders. The Inbox is always allowed.",
         )),
         body.into(),
     )

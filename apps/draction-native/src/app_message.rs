@@ -9,10 +9,30 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use draction_app_core::{DractionRuntime, IngestResult, PendingConfirmation, RunDetail, RuleSummary};
+use draction_app_core::{
+    ConfirmationKind, DractionRuntime, IngestResult, PendingConfirmation, RunDetail, RuleSummary,
+};
 use draction_domain::settings::Settings;
 
 use crate::widgets::nav_item::Pane;
+
+/// The error arm of an ingest task. A batch-confirmation refusal keeps its
+/// structured fields so the UI can build a localized toast from them instead
+/// of showing the core's English message (step 7-3).
+#[derive(Debug, Clone)]
+pub enum IngestError {
+    /// A batch confirmation was declined or unavailable.
+    ConfirmationRefused {
+        /// Which confirmation was refused.
+        kind: ConfirmationKind,
+        /// `CONFIRMATION_DECLINED` or `CONFIRMATION_UNAVAILABLE`.
+        code: &'static str,
+        /// The file count, for `batch_ingest`.
+        file_count: Option<usize>,
+    },
+    /// Any other error, as its message.
+    Other(String),
+}
 
 /// Which runs the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -455,7 +475,7 @@ pub enum Message {
     /// An ingest finished. The `Option` carries the overlay drop generation and
     /// the number of dropped items when the drop came from the overlay window;
     /// `None` for a main-window drop.
-    IngestFinished(Option<(u64, usize)>, Result<Vec<IngestResult>, String>),
+    IngestFinished(Option<(u64, usize)>, Result<Vec<IngestResult>, IngestError>),
     /// An ingest progress update for an overlay drop: the percent done.
     IngestProgress(u64, f64),
     /// The event bus produced something worth refreshing for.

@@ -180,9 +180,18 @@ pub fn resolve_dest(inbox: &Path, src: &Path, conflict: Conflict) -> Result<Opti
         Conflict::Overwrite => Ok(Some(free_name::reserve(inbox, &file_name, &[])?)),
         Conflict::Rename => Ok(Some(free_name::reserve(inbox, &file_name, &[])?)),
         Conflict::AppendTimestamp => {
+            // Reserve the plain name atomically: two concurrent callers must
+            // never both get it, or one file replaces the other. One attempt;
+            // if the name is taken, fall through to the timestamped name.
             let preferred = inbox.join(&file_name);
-            if !free_name::exists(&preferred) {
-                return Ok(Some(preferred));
+            match free_name::create_new(&preferred) {
+                Ok(()) => return Ok(Some(preferred)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(
+                        anyhow::Error::new(e).context(format!("Reserve {}", preferred.display()))
+                    )
+                }
             }
             let stamp = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
             let stamped_name = {
@@ -358,6 +367,76 @@ mod tests {
 
         assert_eq!(last, (payload.len() as u64, payload.len() as u64));
         assert_eq!(tokio::fs::read(&dest).await.unwrap(), payload);
+    }
+
+    /// Step 7-3: the default (append_timestamp) policy must never hand the
+    /// same slot to two concurrent callers. Every parallel `resolve_dest` for
+    /// one name returns a distinct path: the plain name is reserved
+    /// atomically with `create_new`, and the losers get timestamped names.
+    /// Before the fix every caller saw the plain name as free and returned
+    /// it, so one file replaced another.
+    #[test]
+    fn parallel_resolve_dest_calls_return_distinct_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let src = dir.path().join("same.txt");
+        std::fs::write(&src, b"x").unwrap();
+
+        const CALLERS: usize = 32;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(CALLERS));
+        let mut handles: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                let inbox = inbox.clone();
+                let src = src.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    resolve_dest(&inbox, &src, Conflict::AppendTimestamp)
+                        .expect("resolve must succeed")
+                        .expect("AppendTimestamp never skips")
+                })
+            })
+            .collect();
+
+        let mut paths: Vec<PathBuf> = handles.drain(..).map(|h| h.join().unwrap()).collect();
+        let total = paths.len();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(
+            paths.len(),
+            total,
+            "every parallel caller must get a distinct path"
+        );
+    }
+
+    /// Step 7-3: a zero-byte source still ingests, in copy and in move mode.
+    /// The reserved slot is filled with a real (empty) file and the cleanup
+    /// never removes it by mistake.
+    #[tokio::test]
+    async fn zero_byte_source_ingests_in_copy_and_move_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+
+        // Copy mode: the source stays, the inbox copy is empty.
+        let src_copy = dir.path().join("empty-copy.txt");
+        tokio::fs::write(&src_copy, b"").await.unwrap();
+        let dest_copy = ingest_file(&src_copy, &inbox, true, Conflict::AppendTimestamp)
+            .await
+            .unwrap()
+            .expect("copy-mode ingest must succeed");
+        assert_eq!(tokio::fs::metadata(&dest_copy).await.unwrap().len(), 0);
+        assert!(src_copy.exists(), "copy mode must leave the source alone");
+
+        // Move mode: the source goes away, the inbox copy is empty.
+        let src_move = dir.path().join("empty-move.txt");
+        tokio::fs::write(&src_move, b"").await.unwrap();
+        let dest_move = ingest_file(&src_move, &inbox, false, Conflict::AppendTimestamp)
+            .await
+            .unwrap()
+            .expect("move-mode ingest must succeed");
+        assert_eq!(tokio::fs::metadata(&dest_move).await.unwrap().len(), 0);
+        assert!(!src_move.exists(), "move mode must remove the source");
     }
 
     #[test]

@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 305] = [
+const KO: [(&str, &str); 310] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -552,6 +552,30 @@ const KO: [(&str, &str); 305] = [
         "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
         "기본적으로 비활성화됩니다. 이 버전은 이러한 노드를 차단하며 허용되더라도 실행할 수 없습니다.",
     ),
+    // The batch-refusal toast (step 7-3): built from the structured
+    // ConfirmationRefused fields, never the core's English message. A user
+    // cancel is information; an unavailable confirmation is an error.
+    (
+        "Cancelled the ingest of {count} files. The originals are untouched.",
+        "파일 {count}개 수집을 취소했습니다. 원본은 그대로 있습니다.",
+    ),
+    (
+        "Batch ingest of {count} files needs confirmation, but this client cannot ask. Turn off 'batch_ingest' in Settings > Safety.",
+        "파일 {count}개 일괄 수집에 확인이 필요하지만 이 클라이언트는 확인을 요청할 수 없습니다. 안전 설정에서 'batch_ingest'를 끄세요.",
+    ),
+    ("The confirmation was declined; nothing was written.", "확인이 거부되었습니다. 아무것도 쓰지 않았습니다."),
+    (
+        "A confirmation is needed, but this client cannot ask. Turn off the confirmation in Settings > Safety.",
+        "확인이 필요하지만 이 클라이언트는 확인을 요청할 수 없습니다. 안전 설정에서 확인 설정을 끄세요.",
+    ),
+    // The Path-scopes hint (step 7-3): reading is not limited, only writing
+    // and moving, and the Inbox is always allowed. The React key above it
+    // ("…read or write inside these roots") stays for parity but is no longer
+    // used by the iced Safety pane.
+    (
+        "Workflows can only write or move files inside these folders. The Inbox is always allowed.",
+        "워크플로는 이 폴더 안에서만 파일을 쓰거나 옮길 수 있습니다. 받은 파일함은 항상 허용됩니다.",
+    ),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -580,6 +604,32 @@ pub fn files_added_to_inbox(locale: Locale, count: usize) -> String {
         "{count} files added to Inbox"
     };
     tr(locale, key).replace("{count}", &count.to_string())
+}
+
+/// The localized toast for a refused confirmation, built from the structured
+/// fields of the core's `ConfirmationRefused` (never its English message).
+///
+/// `kind` is the wire name ("batch_ingest" / "system_folders"), `code` is
+/// `CONFIRMATION_DECLINED` or `CONFIRMATION_UNAVAILABLE`, and `file_count` is
+/// the batch size for `batch_ingest`. A declined batch is information
+/// ("Cancelled the ingest of N files…"); an unavailable one is an error naming
+/// the Safety setting (step 7-3).
+pub fn confirmation_refused_toast(
+    locale: Locale,
+    kind: &str,
+    code: &str,
+    file_count: Option<usize>,
+) -> String {
+    let declined = code == crate::safety_reason::CONFIRMATION_DECLINED;
+    let key = match (kind, declined) {
+        ("batch_ingest", true) => {
+            "Cancelled the ingest of {count} files. The originals are untouched."
+        }
+        ("batch_ingest", false) => "Batch ingest of {count} files needs confirmation, but this client cannot ask. Turn off 'batch_ingest' in Settings > Safety.",
+        ("system_folders", true) => "The confirmation was declined; nothing was written.",
+        _ => "A confirmation is needed, but this client cannot ask. Turn off the confirmation in Settings > Safety.",
+    };
+    tr(locale, key).replace("{count}", &file_count.unwrap_or(0).to_string())
 }
 
 /// Every key the Korean dictionary covers.
@@ -827,9 +877,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 80 iced-only additions.
+        // 225 entries in index.ts, plus the 85 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 80);
+        assert_eq!(KO.len(), TS_TABLE.len() + 85);
     }
 
     #[test]
@@ -919,6 +969,12 @@ mod tests {
             "Run",
             "Open Safety settings",
             "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
+            // The batch-refusal toast and the honest Path-scopes hint (7-3).
+            "Cancelled the ingest of {count} files. The originals are untouched.",
+            "Batch ingest of {count} files needs confirmation, but this client cannot ask. Turn off 'batch_ingest' in Settings > Safety.",
+            "The confirmation was declined; nothing was written.",
+            "A confirmation is needed, but this client cannot ask. Turn off the confirmation in Settings > Safety.",
+            "Workflows can only write or move files inside these folders. The Inbox is always allowed.",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),
@@ -960,6 +1016,49 @@ mod tests {
     fn unknown_keys_fall_back_to_english() {
         assert_eq!(tr(Locale::Ko, "Run retried again"), "Run retried again");
         assert_eq!(tr(Locale::Ko, ""), "");
+    }
+
+    /// The batch-refusal toast is built from the structured fields: the count
+    /// sits inside the translated sentence, a decline reads as information and
+    /// an unavailable confirmation as an error (step 7-3).
+    #[test]
+    fn confirmation_refused_toast_places_the_count_per_locale() {
+        assert_eq!(
+            confirmation_refused_toast(
+                Locale::Ko,
+                "batch_ingest",
+                crate::safety_reason::CONFIRMATION_DECLINED,
+                Some(101)
+            ),
+            "파일 101개 수집을 취소했습니다. 원본은 그대로 있습니다."
+        );
+        assert_eq!(
+            confirmation_refused_toast(
+                Locale::En,
+                "batch_ingest",
+                crate::safety_reason::CONFIRMATION_DECLINED,
+                Some(101)
+            ),
+            "Cancelled the ingest of 101 files. The originals are untouched."
+        );
+        // An unavailable batch names the Safety setting.
+        assert!(confirmation_refused_toast(
+            Locale::Ko,
+            "batch_ingest",
+            crate::safety_reason::CONFIRMATION_UNAVAILABLE,
+            Some(101)
+        )
+        .contains("안전 설정"));
+        // A declined system-folder run is information too.
+        assert_eq!(
+            confirmation_refused_toast(
+                Locale::Ko,
+                "system_folders",
+                crate::safety_reason::CONFIRMATION_DECLINED,
+                None
+            ),
+            "확인이 거부되었습니다. 아무것도 쓰지 않았습니다."
+        );
     }
 
     #[test]

@@ -249,7 +249,13 @@ impl Overlay {
         }
         self.last_synced_phase = phase;
         let state = match phase {
-            Phase::Idle => return,
+            // A cancelled batch leaves Eating: stop the eating loop at once
+            // (force_state bypasses the chew minimum — the user said stop).
+            // From idle, hover/sleep/wave own the animator again (step 7-3).
+            Phase::Idle => {
+                self.animator.force_state(State::Idle, now);
+                return;
+            }
             // While a confirmation is pending the eating loop pauses to the
             // normal waiting pose (step 7-2).
             Phase::Eating => {

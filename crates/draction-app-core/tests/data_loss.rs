@@ -180,6 +180,111 @@ async fn twenty_same_named_files_in_one_ingest_all_survive_to_documents() {
     assert_eq!(moved.len(), 20, "all 20 files must be in Documents");
 }
 
+/// Step 7-3: the default (append_timestamp) policy must not lose a file when
+/// several `ingest_paths` calls run at the same time with same-named files
+/// from different folders. Each call has its own semaphore, so the race is in
+/// the shared inbox: every content must survive, in copy and in move mode.
+async fn parallel_same_name_ingests_keep_every_content(delete_source: bool) {
+    let (_dir, runtime) = fresh_runtime("parallel-same-name").await;
+
+    set_settings(
+        &runtime,
+        serde_json::json!({
+            "concurrency": 8,
+            "delete_source_after_ingest": delete_source,
+        }),
+    );
+
+    // Four same-named files from four different folders, split over two
+    // concurrent ingest calls (two files each, so the semaphore and the
+    // cross-call race both matter).
+    let mut source_dirs = Vec::new();
+    let mut call_a = Vec::new();
+    let mut call_b = Vec::new();
+    for i in 0..4u32 {
+        let dir = tempfile::TempDir::with_prefix(format!("draction-src-{i}")).unwrap();
+        let file = dir.path().join("same-name.txt");
+        std::fs::write(&file, format!("content-{i}").as_bytes()).unwrap();
+        if i % 2 == 0 {
+            call_a.push(file);
+        } else {
+            call_b.push(file);
+        }
+        source_dirs.push(dir);
+    }
+
+    let runtime_a = runtime.clone();
+    let runtime_b = runtime.clone();
+    let (res_a, res_b) = tokio::join!(
+        runtime_a.ingest_paths(call_a, None),
+        runtime_b.ingest_paths(call_b, None),
+    );
+    let results = res_a.unwrap().into_iter().chain(res_b.unwrap()).count();
+    drop(source_dirs);
+
+    assert_eq!(results, 4, "every file must be ingested");
+    // Every distinct content must exist exactly once under the base dir.
+    let mut found = std::collections::BTreeMap::<Vec<u8>, usize>::new();
+    for (_, bytes) in read_tree(&runtime.base_dir) {
+        *found.entry(bytes).or_insert(0) += 1;
+    }
+    for i in 0..4u32 {
+        let content = format!("content-{i}").into_bytes();
+        assert_eq!(
+            found.get(&content).copied().unwrap_or(0),
+            1,
+            "content {i} must exist exactly once (delete_source={delete_source})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn parallel_same_name_ingests_keep_every_content_in_copy_mode() {
+    parallel_same_name_ingests_keep_every_content(false).await;
+}
+
+#[tokio::test]
+async fn parallel_same_name_ingests_keep_every_content_in_move_mode() {
+    parallel_same_name_ingests_keep_every_content(true).await;
+}
+
+/// Step 7-3: a failed copy must not leave the empty reservation behind. An
+/// unreadable source makes the copy fail after the slot is reserved; the
+/// caller removes the empty file so the inbox stays clean.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_copy_leaves_no_empty_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, runtime) = fresh_runtime("failed-copy").await;
+
+    set_settings(&runtime, serde_json::json!({ "delete_source_after_ingest": false }));
+
+    let src_dir = tempfile::TempDir::with_prefix("draction-src-unreadable").unwrap();
+    let src = src_dir.path().join("locked.txt");
+    std::fs::write(&src, b"payload").unwrap();
+    // Remove read permission: the copy fails after the slot is reserved.
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = runtime.ingest_paths(vec![src.clone()], None).await;
+    // Restore so the temp dir cleans up.
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert!(result.is_err(), "the unreadable source must fail the ingest");
+
+    // No empty file may be left anywhere under the inbox.
+    let inbox = runtime.expand_path("~/Draction/Inbox");
+    let empty: Vec<PathBuf> = read_tree(&inbox)
+        .into_iter()
+        .filter(|(_, bytes)| bytes.is_empty())
+        .map(|(path, _)| path)
+        .collect();
+    assert!(
+        empty.is_empty(),
+        "a failed copy must leave no empty file, found: {empty:?}"
+    );
+}
+
 /// Step 6-2: the same 20-same-name batch through a custom `inbox_location`.
 #[tokio::test]
 async fn twenty_same_named_files_with_a_custom_inbox_location_all_survive() {

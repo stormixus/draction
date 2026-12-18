@@ -49,6 +49,20 @@ impl Overlay {
         if generation != self.flow.generation() {
             return;
         }
+
+        // A cancelled batch (the user declined the confirmation): Draky stops
+        // eating at once — no fail reaction, no outcome toast (step 7-3). The
+        // eating minimum does not apply: the user said stop.
+        if matches!(verdict, behavior::Verdict::Cancelled) {
+            self.flow.cancel();
+            self.sync_phase(now);
+            self.progress = None;
+            self.bubble = None;
+            self.pending_toast = None;
+            self.toast = None;
+            return;
+        }
+
         self.flow.verdict(generation, verdict.clone(), now);
         self.sync_phase(now);
 
@@ -127,6 +141,9 @@ impl Overlay {
                     message: verdict_message(verdict),
                 }
             }
+            // A cancelled batch has no outcome toast; `ingest_finished`
+            // returns before reaching here, so this only satisfies the match.
+            behavior::Verdict::Cancelled => return,
         };
         let success = matches!(verdict, behavior::Verdict::Success { .. });
         let error_link = !success;

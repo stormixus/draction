@@ -22,8 +22,8 @@ use crate::theme::Tokens;
 use crate::widgets::nav_item::Pane;
 
 pub use crate::app_message::{
-    ConfirmAction, Message, RuleToggle, RunsFilter, SettingsField, TextEdit, Toast, ToastAction,
-    ToastTone, UndoOutcome,
+    ConfirmAction, IngestError, Message, RuleToggle, RunsFilter, SettingsField, TextEdit, Toast,
+    ToastAction, ToastTone, UndoOutcome,
 };
 
 /// The engine flags the Draky preview reads from the settings.

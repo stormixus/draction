@@ -99,6 +99,22 @@ fn error_classification_detects_too_large() {
     );
 }
 
+/// A cancelled batch (the user declined the confirmation) is information, not
+/// a failure: the verdict maps to idle, and `cancel` leaves eating at once —
+/// even before the eating minimum — without a fail reaction (step 7-3).
+#[test]
+fn a_cancelled_batch_returns_to_idle_without_a_fail_reaction() {
+    assert_eq!(Verdict::Cancelled.phase(), Phase::Idle);
+    assert!(!Verdict::Cancelled.is_success());
+
+    let mut flow = DropFlow::new();
+    flow.drop(Duration::ZERO);
+    assert_eq!(flow.phase(), Phase::Eating);
+    // The user cancels 5 ms into the chew: the minimum does not protect it.
+    flow.cancel();
+    assert_eq!(flow.phase(), Phase::Idle, "a cancel must not move to Fail");
+}
+
 /// A `RUN_FAILED` overrides a success that is already showing, and vetoes a
 /// success that arrives late.
 #[test]

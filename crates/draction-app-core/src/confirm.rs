@@ -200,6 +200,8 @@ pub struct ConfirmState {
     pending: Vec<PendingEntry>,
     /// The (event, rule, workflow) keys whose system-folder confirmation was
     /// approved, so the automatic retry of the same run does not ask again.
+    /// An entry is removed once the run it approved succeeded or once the one
+    /// automatic retry has run (step 7-3), so it never grows without bound.
     approved: HashSet<(String, String, String)>,
 }
 
@@ -272,6 +274,17 @@ impl DractionRuntime {
                     .contains(&(event_id.to_string(), rule_id.to_string(), workflow_id.to_string()))
             })
             .unwrap_or(false)
+    }
+
+    /// Forget the approval for one (event, rule, workflow) (step 7-3). Called
+    /// once the run it approved succeeded, or once the one automatic retry has
+    /// run, so the set does not grow for the whole life of the app.
+    pub(crate) fn clear_confirmation_approved(&self, event_id: &str, rule_id: &str, workflow_id: &str) {
+        if let Ok(mut state) = self.confirmations.lock() {
+            state
+                .approved
+                .remove(&(event_id.to_string(), rule_id.to_string(), workflow_id.to_string()));
+        }
     }
 
     /// Ask for a confirmation and wait for the answer.
