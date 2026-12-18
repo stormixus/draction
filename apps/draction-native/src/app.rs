@@ -15,6 +15,7 @@ use draction_domain::settings::Settings;
 use crate::i18n::Locale;
 use crate::overlay::anim::{Config, State as DrakyState};
 use crate::overlay::preview::DrakyPreview;
+use crate::overlay::Overlay;
 use crate::theme::Tokens;
 use crate::widgets::nav_item::Pane;
 
@@ -25,6 +26,17 @@ pub(crate) fn draky_config(settings: &Settings) -> Config {
         burp_on_success: settings.draky_burp_on_success,
         file_type_munch: settings.draky_file_type_munch,
         reduce_motion: settings.reduce_motion,
+    }
+}
+
+/// The `draky_size` scale factor: small 0.7, medium 1.0, large 1.35.
+///
+/// It scales both the overlay window and the sprite, per the step-4 spec.
+pub fn draky_scale(settings: Option<&Settings>) -> f32 {
+    match settings.map(|s| s.draky_size.as_str()) {
+        Some("small") => 0.7,
+        Some("large") => 1.35,
+        _ => 1.0,
     }
 }
 
@@ -369,6 +381,29 @@ pub enum Message {
     /// The 30 fps tick that advances the Draky preview while a preview pane is
     /// visible and `reduce_motion` is off.
     DrakyPreviewTick,
+    /// A left press on the overlay window: drag it, or open the main window on
+    /// a double click.
+    OverlayPressed,
+    /// A file is hovering over the overlay window.
+    OverlayFilesHovered,
+    /// The drag left the overlay window.
+    OverlayFilesHoveredLeft,
+    /// One file dropped on the overlay window.
+    OverlayFileDropped(PathBuf),
+    /// The overlay window finished opening: apply the macOS platform tweaks.
+    OverlayWindowOpened,
+    /// The overlay window closed.
+    OverlayWindowClosed,
+    /// The overlay window moved to a new position.
+    OverlayMoved(iced::Point),
+    /// The overlay animation tick; also runs the sleep-timer check.
+    OverlayTick,
+    /// The overlay window stopped moving: persist its position and snap.
+    OverlaySettleCheck,
+    /// One step of the corner-snap animation.
+    OverlaySnapStep,
+    /// The monitor size arrived, for the corner snap and the clamp.
+    OverlayMonitorSize(Option<iced::Size>),
     /// The Safety pane's draft path for a new scope.
     ScopeDraftChanged(String),
     /// Append the draft path to `allowed_path_scopes`.
@@ -577,6 +612,10 @@ pub struct App {
     /// The animated Draky preview behind the Draky and About hero cards.
     pub draky_preview: DrakyPreview,
 
+    /// The Draky overlay window: its animation plus position, drag and sleep
+    /// bookkeeping.
+    pub overlay: Overlay,
+
     /// Last tick instant, used to expire toasts and refresh relative times.
     pub now: DateTime<Utc>,
 
@@ -617,6 +656,7 @@ impl Default for App {
             drop_hovering: false,
             drop_batch: DropBatch::default(),
             draky_preview: DrakyPreview::new(Config::default(), DrakyState::Idle),
+            overlay: Overlay::new(Config::default()),
             now: Utc::now(),
             tokens_value: Tokens::default(),
         }

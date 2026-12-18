@@ -11,10 +11,13 @@ use chrono::Utc;
 use draction_domain::settings::Settings;
 
 use super::app::{
-    draky_config, App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit, ToastAction,
-    ToastTone, UndoOutcome, TEXT_DEBOUNCE,
+    draky_config, draky_scale, App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit,
+    ToastAction, ToastTone, UndoOutcome, TEXT_DEBOUNCE,
 };
 use crate::overlay::anim::State as DrakyState;
+use crate::overlay::platform;
+use crate::overlay::position;
+use crate::overlay::BASE_SIZE;
 use crate::widgets::nav_item::Pane;
 
 pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
@@ -36,6 +39,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             state.settings = Some(loaded.clone());
             state.refresh_tokens();
             state.draky_preview.set_config(draky_config(&loaded));
+            state.overlay.set_config(draky_config(&loaded));
             // Undo limits and the log level take effect at boot, not only
             // after the first save.
             if let Some(runtime) = state.runtime.as_ref() {
@@ -44,14 +48,21 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             sync_log_level(state);
 
             // Snapshot mode takes over once the settings are in memory: the
-            // first shot is applied and the capture sequence starts.
+            // first shot is applied and the capture sequence starts. It only
+            // exercises the main window, so the overlay stays closed.
             if let Some(dir) = crate::snapshot::dir_from_env() {
                 tracing::info!(dir = %dir.display(), "snapshot mode starting");
                 state.snapshot = Some(crate::snapshot::Run { dir, index: 0 });
                 crate::snapshot::apply(state, &crate::snapshot::SHOTS[0]);
                 return snapshot_settle();
             }
-            iced::Task::none()
+
+            // The overlay opens at start when the settings ask for it.
+            if loaded.show_draky_on_launch && loaded.draky_overlay_visible {
+                open_overlay(state)
+            } else {
+                iced::Task::none()
+            }
         }
         Message::SettingsLoaded(Err(_)) => iced::Task::none(),
 
@@ -66,6 +77,43 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         }
         Message::DrakyPreviewTick => {
             state.draky_preview.tick();
+            iced::Task::none()
+        }
+        Message::OverlayPressed => overlay_pressed(state),
+        Message::OverlayFilesHovered => {
+            state.overlay.hover();
+            iced::Task::none()
+        }
+        Message::OverlayFilesHoveredLeft => {
+            state.overlay.leave();
+            iced::Task::none()
+        }
+        Message::OverlayFileDropped(path) => {
+            // The overlay shares the main window's drop batch and ingest path.
+            // The eat/success animation transition is owned by the ingest
+            // result (a later sub-step); for now just record the activity.
+            state.overlay.mark_activity();
+            state.drop_batch.push(path);
+            iced::Task::none()
+        }
+        Message::OverlayWindowOpened => overlay_window_opened(state),
+        Message::OverlayWindowClosed => {
+            state.overlay.window_id = None;
+            iced::Task::none()
+        }
+        Message::OverlayMoved(point) => {
+            state.overlay.record_move([point.x, point.y]);
+            iced::Task::none()
+        }
+        Message::OverlayTick => {
+            state.overlay.tick();
+            state.overlay.check_sleep();
+            iced::Task::none()
+        }
+        Message::OverlaySettleCheck => overlay_settle(state),
+        Message::OverlaySnapStep => overlay_snap_step(state),
+        Message::OverlayMonitorSize(size) => {
+            state.overlay.set_monitor_size(size.map(|s| [s.width, s.height]));
             iced::Task::none()
         }
         Message::ScopeDraftChanged(value) => {
@@ -460,16 +508,31 @@ fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message>
     let Some(settings) = state.settings.as_mut() else {
         return iced::Task::none();
     };
+
+    // The overlay visibility flag opens or closes the overlay window.
+    let overlay_visible = match &field {
+        SettingsField::DrakyOverlayVisible(value) => Some(*value),
+        _ => None,
+    };
+
     field.apply(settings);
     // Theme and accent drive the tokens; language drives every label.
     state.refresh_tokens();
     state.settings_dirty = true;
     sync_log_level(state);
-    // The Draky flags feed the preview engine.
+    // The Draky flags feed the preview and the overlay engines.
     if let Some(settings) = &state.settings {
         state.draky_preview.set_config(draky_config(settings));
+        state.overlay.set_config(draky_config(settings));
     }
-    maybe_start_save(state)
+
+    let overlay_task = match overlay_visible {
+        Some(true) => open_overlay(state),
+        Some(false) => close_overlay(state),
+        None => iced::Task::none(),
+    };
+    let save = maybe_start_save(state);
+    iced::Task::batch([overlay_task, save])
 }
 
 /// Apply a keystroke in a text settings field, but do not save yet.
@@ -929,6 +992,166 @@ pub(crate) fn ingest_batch_now(state: &mut App) -> iced::Task<Message> {
     ingest_paths(state, paths)
 }
 
+/// A left press on the overlay: a double click opens the main window, a single
+/// press drags it. The drag is a modal loop that ends on release, so the second
+/// press of a double click still arrives here and is recognised.
+fn overlay_pressed(state: &mut App) -> iced::Task<Message> {
+    let double = state.overlay.register_press(Instant::now());
+    state.overlay.mark_activity();
+
+    if double {
+        return match state.window_id {
+            Some(main) => iced::window::gain_focus(main),
+            None => iced::Task::none(),
+        };
+    }
+    state.overlay.begin_drag();
+    match state.overlay.window_id {
+        Some(overlay) => iced::window::drag(overlay),
+        None => iced::Task::none(),
+    }
+}
+
+/// The overlay window finished opening: greet with a wave, apply the macOS
+/// platform tweaks and learn the monitor size for the clamp and the snap.
+fn overlay_window_opened(state: &mut App) -> iced::Task<Message> {
+    let Some(overlay) = state.overlay.window_id else {
+        return iced::Task::none();
+    };
+    // The overlay greets with a wave each time it opens, mirroring React's
+    // wave-on-mount.
+    state.overlay.greet();
+    iced::Task::batch([
+        platform::apply(overlay).discard(),
+        iced::window::monitor_size(overlay).map(Message::OverlayMonitorSize),
+    ])
+}
+
+/// The drag has been still long enough: clamp to the monitor, then snap to the
+/// nearest corner (when enabled) or persist where the drag left it.
+fn overlay_settle(state: &mut App) -> iced::Task<Message> {
+    if !state.overlay.settle_due() {
+        return iced::Task::none();
+    }
+    state.overlay.move_pending = false;
+    // The drag is over: later `Moved` events (the snap animation's own) no
+    // longer count towards a settle.
+    state.overlay.dragging = false;
+
+    let Some(pos) = state.overlay.position else {
+        return iced::Task::none();
+    };
+    let scale = draky_scale(state.settings.as_ref());
+    let window_size = [BASE_SIZE * scale, BASE_SIZE * scale];
+
+    // Clamp to the monitor the window is on.
+    let pos = match state.overlay.monitor_size() {
+        Some(monitor) => position::clamp_to_monitor(pos, window_size, monitor),
+        None => pos,
+    };
+    state.overlay.position = Some(pos);
+
+    let snap_enabled = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.draky_snap_to_corner);
+    if snap_enabled
+        && let Some(monitor) = state.overlay.monitor_size()
+    {
+        let target = position::nearest_corner(pos, window_size, monitor);
+        state.overlay.start_snap(target);
+        return iced::Task::none();
+    }
+
+    // No snap: persist where the drag left it.
+    persist_overlay_position(state);
+    iced::Task::none()
+}
+
+/// One step of the corner-snap animation; persists the position once it lands.
+fn overlay_snap_step(state: &mut App) -> iced::Task<Message> {
+    let Some(overlay) = state.overlay.window_id else {
+        return iced::Task::none();
+    };
+    let Some(pos) = state.overlay.snap_step() else {
+        return iced::Task::none();
+    };
+
+    let task = iced::window::move_to(overlay, iced::Point::new(pos[0], pos[1]));
+    if !state.overlay.snapping() {
+        // This step landed the snap: persist the final position.
+        persist_overlay_position(state);
+    }
+    task
+}
+
+/// Open the overlay window at the persisted position, or the default.
+fn open_overlay(state: &mut App) -> iced::Task<Message> {
+    if state.overlay.window_id.is_some() {
+        return iced::Task::none();
+    }
+
+    let scale = draky_scale(state.settings.as_ref());
+    let size = BASE_SIZE * scale;
+
+    // The persisted position, if the overlay was ever moved.
+    let persisted = state
+        .runtime
+        .as_ref()
+        .and_then(|runtime| position::load(&runtime.base_dir).overlay_position);
+    state.overlay.position = persisted;
+    let position = persisted.unwrap_or(position::DEFAULT_POSITION);
+
+    let always_on_top = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.draky_always_on_top);
+
+    let (id, opened) = iced::window::open(iced::window::Settings {
+        size: iced::Size::new(size, size),
+        position: iced::window::Position::Specific(iced::Point::new(
+            position[0], position[1],
+        )),
+        decorations: false,
+        transparent: true,
+        resizable: false,
+        level: if always_on_top {
+            iced::window::Level::AlwaysOnTop
+        } else {
+            iced::window::Level::Normal
+        },
+        ..iced::window::Settings::default()
+    });
+    state.overlay.window_id = Some(id);
+    // The open task completes once the window exists, which is the reliable
+    // signal to apply the platform tweaks (the window-event stream restarts
+    // when the overlay id changes, so it is not a safe trigger).
+    opened.map(|_| Message::OverlayWindowOpened)
+}
+
+/// Close the overlay window.
+fn close_overlay(state: &mut App) -> iced::Task<Message> {
+    match state.overlay.window_id.take() {
+        Some(id) => iced::window::close(id),
+        None => iced::Task::none(),
+    }
+}
+
+/// Write the overlay's current position to `<base_dir>/ui_state.json`.
+fn persist_overlay_position(state: &mut App) {
+    let Some(runtime) = state.runtime.as_ref() else {
+        return;
+    };
+    let Some(pos) = state.overlay.position else {
+        return;
+    };
+    let mut ui_state = position::load(&runtime.base_dir);
+    ui_state.overlay_position = Some(pos);
+    if let Err(error) = position::save(&runtime.base_dir, &ui_state) {
+        tracing::warn!(%error, "overlay position save failed");
+    }
+}
+
 /// Apply a keyboard shortcut.
 fn handle_shortcut(state: &mut App, shortcut: crate::keyboard::Shortcut) -> iced::Task<Message> {
     match shortcut {
@@ -937,6 +1160,15 @@ fn handle_shortcut(state: &mut App, shortcut: crate::keyboard::Shortcut) -> iced
             iced::Task::none()
         }
         crate::keyboard::Shortcut::Undo => undo_last(state),
+        crate::keyboard::Shortcut::ToggleOverlay => {
+            // Flip the setting; `setting_changed` opens or closes the window
+            // and persists the new value, mirroring the React shortcut.
+            let current = state
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.draky_overlay_visible);
+            setting_changed(state, SettingsField::DrakyOverlayVisible(!current))
+        }
     }
 }
 

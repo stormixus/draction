@@ -11,21 +11,28 @@ pub enum Shortcut {
     Settings,
     /// `Cmd/Ctrl + Z` — undo the last ingest.
     Undo,
+    /// `Cmd/Ctrl + Shift + D` — toggle the Draky overlay window.
+    ToggleOverlay,
 }
 
 /// Match a key press against the shortcut table.
 ///
-/// Only plain (unmodified except for the required modifier) presses match, so
-/// `Cmd+Shift+Z` does not undo.
+/// Each shortcut carries its own modifier requirement, so `Cmd+Shift+Z` does
+/// not undo while `Cmd+Shift+D` toggles the overlay.
 pub fn shortcut_for(key: &Key, modifiers: Modifiers) -> Option<Shortcut> {
     let command = modifiers.contains(Modifiers::COMMAND) || modifiers.contains(Modifiers::CTRL);
-    if !command || modifiers.shift() {
+    if !command {
         return None;
     }
 
     match key {
-        Key::Character(c) if c == "," => Some(Shortcut::Settings),
-        Key::Character(c) if c.eq_ignore_ascii_case("z") => Some(Shortcut::Undo),
+        Key::Character(c) if c == "," && !modifiers.shift() => Some(Shortcut::Settings),
+        Key::Character(c) if c.eq_ignore_ascii_case("z") && !modifiers.shift() => {
+            Some(Shortcut::Undo)
+        }
+        Key::Character(c) if c.eq_ignore_ascii_case("d") && modifiers.shift() => {
+            Some(Shortcut::ToggleOverlay)
+        }
         _ => None,
     }
 }
@@ -94,6 +101,21 @@ mod tests {
             shortcut_for(&char("z"), Modifiers::COMMAND | Modifiers::SHIFT),
             None,
             "Cmd+Shift+Z must not undo"
+        );
+    }
+
+    #[test]
+    fn command_shift_d_toggles_the_overlay() {
+        assert_eq!(
+            shortcut_for(&char("d"), Modifiers::COMMAND | Modifiers::SHIFT),
+            Some(Shortcut::ToggleOverlay)
+        );
+        // Without shift it is not the overlay shortcut.
+        assert_eq!(shortcut_for(&char("d"), Modifiers::COMMAND), None);
+        // Without the command modifier it is not a shortcut either.
+        assert_eq!(
+            shortcut_for(&char("d"), Modifiers::SHIFT),
+            None
         );
     }
 

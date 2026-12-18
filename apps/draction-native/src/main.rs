@@ -39,6 +39,7 @@ fn main() -> iced::Result {
     iced::daemon(boot, update, view)
         .title("Draction")
         .theme(theme)
+        .style(style)
         .subscription(subscription)
         .default_font(ui_font())
         .run()
@@ -79,14 +80,49 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
     app_update::update(state, message)
 }
 
-fn view(state: &App, _window: window::Id) -> Element<'_, Message> {
-    shell::view(state, state.tokens())
+fn view(state: &App, window: window::Id) -> Element<'_, Message> {
+    // The overlay window draws Draky; every other window draws the shell.
+    if state.overlay.window_id == Some(window) {
+        crate::overlay::view::view(state)
+    } else {
+        shell::view(state, state.tokens())
+    }
 }
 
 /// The theme follows the settings: `theme` picks the scheme, `accent_color`
-/// becomes the palette primary.
-fn theme(state: &App, _window: window::Id) -> Option<Theme> {
+/// becomes the palette primary. The overlay window is transparent so the
+/// desktop shows through behind Draky.
+fn theme(state: &App, window: window::Id) -> Option<Theme> {
+    if state.overlay.window_id == Some(window) {
+        return Some(overlay_theme());
+    }
     Some(state.tokens().iced_theme())
+}
+
+/// The overlay window's theme: a transparent background, so the window paints
+/// nothing of its own and only the sprite is visible.
+fn overlay_theme() -> Theme {
+    Theme::custom(
+        "draction-overlay",
+        iced::theme::Palette {
+            background: iced::Color::TRANSPARENT,
+            text: iced::Color::WHITE,
+            primary: iced::Color::WHITE,
+            success: iced::Color::WHITE,
+            warning: iced::Color::WHITE,
+            danger: iced::Color::WHITE,
+        },
+    )
+}
+
+/// The window's clear colour comes from the style, so the transparent overlay
+/// theme must carry through to it.
+fn style(_state: &App, theme: &Theme) -> iced::theme::Style {
+    let palette = theme.palette();
+    iced::theme::Style {
+        background_color: palette.background,
+        text_color: palette.text,
+    }
 }
 
 fn subscription(state: &App) -> iced::Subscription<Message> {

@@ -19,17 +19,48 @@ use crate::widgets::nav_item::Pane;
 /// The Draky preview's frame interval: 30 fps (~33 ms).
 const PREVIEW_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
+/// The overlay animation's frame interval: 30 fps (~33 ms).
+const OVERLAY_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
+/// How often the settle poll checks whether the overlay window has come to
+/// rest after a drag.
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+
+/// The corner-snap animation's step interval.
+const SNAP_STEP_INTERVAL: Duration = Duration::from_millis(16);
+
 pub fn subscription(state: &App) -> iced::Subscription<Message> {
     use iced::Subscription;
 
     // Window events: drag-and-drop plus the daemon's own lifecycle. iced
-    // requires a non-capturing closure in `map`, so the main window id travels
-    // alongside the event through `Subscription::with` and the filter below.
+    // requires a non-capturing closure in `map`, so the main and overlay window
+    // ids travel alongside the event through `Subscription::with` and the
+    // filter below. The overlay's `Opened` is not routed here: the `window::open`
+    // task is the reliable trigger (this stream restarts when the overlay id
+    // changes).
     let windows = iced::window::events()
-        .with(state.window_id)
-        .filter_map(|(main_window, (id, event))| {
+        .with((state.window_id, state.overlay.window_id))
+        .filter_map(|(ids, (id, event))| {
+            let (main_window, overlay_window) = ids;
+
+            // The overlay window's own events drive the overlay.
+            if overlay_window.is_some_and(|overlay| overlay == id) {
+                return Some(match event {
+                    iced::window::Event::FileHovered(_) => Message::OverlayFilesHovered,
+                    iced::window::Event::FilesHoveredLeft => {
+                        Message::OverlayFilesHoveredLeft
+                    }
+                    iced::window::Event::FileDropped(path) => {
+                        Message::OverlayFileDropped(path)
+                    }
+                    iced::window::Event::Moved(point) => Message::OverlayMoved(point),
+                    iced::window::Event::Closed => Message::OverlayWindowClosed,
+                    _ => return None,
+                });
+            }
+
             // Only the main window's drag-and-drop reaches the ingest path; an
-            // overlay window added later carries a different id.
+            // overlay window carries a different id.
             if main_window.is_some_and(|main| main != id) {
                 return None;
             }
@@ -66,6 +97,27 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
             .is_some_and(|s| s.reduce_motion)
     {
         subs.push(draky_preview_subscription());
+    }
+
+    // The overlay window animates at 30 fps while it is open and motion is not
+    // reduced; the sleep-timer check rides the same tick.
+    let reduce_motion = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.reduce_motion);
+    if state.overlay.window_id.is_some() && !reduce_motion {
+        subs.push(overlay_tick_subscription());
+    }
+
+    // While the window is being dragged, a stream polls for the moment it comes
+    // to rest, at which point the position is persisted and it snaps.
+    if state.overlay.move_pending {
+        subs.push(overlay_settle_subscription());
+    }
+
+    // The corner-snap animation steps toward the target corner.
+    if state.overlay.snapping() {
+        subs.push(overlay_snap_subscription());
     }
 
     // While the setting says "system", the theme follows the OS.
@@ -145,6 +197,43 @@ fn draky_preview_subscription() -> iced::Subscription<Message> {
         futures::stream::unfold((), |_| async {
             tokio::time::sleep(PREVIEW_FRAME_INTERVAL).await;
             Some((Message::DrakyPreviewTick, ()))
+        })
+    })
+}
+
+/// A stream that ticks the overlay animation at 30 fps.
+///
+/// Only built while the overlay window is open and motion is not reduced. The
+/// `OverlayTick` handler also runs the sleep-timer check.
+fn overlay_tick_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(OVERLAY_FRAME_INTERVAL).await;
+            Some((Message::OverlayTick, ()))
+        })
+    })
+}
+
+/// A stream that polls for the overlay window coming to rest after a drag.
+///
+/// It does not know when the drag ended — `Subscription::run` takes a
+/// non-capturing `fn` — so it emits on a fixed cadence and `update` decides
+/// whether the window has really been still long enough.
+fn overlay_settle_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(SETTLE_POLL).await;
+            Some((Message::OverlaySettleCheck, ()))
+        })
+    })
+}
+
+/// A stream that steps the corner-snap animation toward the target corner.
+fn overlay_snap_subscription() -> iced::Subscription<Message> {
+    iced::Subscription::run(|| {
+        futures::stream::unfold((), |_| async {
+            tokio::time::sleep(SNAP_STEP_INTERVAL).await;
+            Some((Message::OverlaySnapStep, ()))
         })
     })
 }

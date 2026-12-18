@@ -17,6 +17,7 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 # The event bus hands out a `tokio::sync::broadcast::Receiver`.
@@ -28,6 +29,14 @@ tokio.workspace = true
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "image"] }
 # Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
 png = "0.17"
+
+# The overlay window's macOS platform tweaks (no shadow, join all spaces) reach
+# the raw NSWindow through the window handle. The objc2 versions match the ones
+# winit (which creates the window) already links, so the object layout agrees.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", features = ["NSWindow", "NSResponder"] }
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 # Settings-save tests bootstrap a runtime against a throwaway directory.

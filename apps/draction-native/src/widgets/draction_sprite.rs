@@ -31,7 +31,7 @@ static HANDLES: LazyLock<Vec<image::Handle>> = LazyLock::new(|| {
 });
 
 /// The handle for a `(row, col)` frame, clamped to the sheet.
-fn handle(frame: (u8, u8)) -> image::Handle {
+pub fn frame_handle(frame: (u8, u8)) -> image::Handle {
     let row = usize::from(frame.0).min(7);
     let col = usize::from(frame.1).min(7);
     HANDLES[row * 8 + col].clone()
@@ -47,7 +47,7 @@ pub fn pose_sprite<'a>(pose: &Pose, base: f32) -> El<'a> {
     let height = base * pose.sy;
     let rotation = pose.rot_deg.to_radians();
 
-    let current = image(handle(pose.frame))
+    let current = image(frame_handle(pose.frame))
         .width(width)
         .height(height)
         .content_fit(ContentFit::Fill)
@@ -58,7 +58,7 @@ pub fn pose_sprite<'a>(pose: &Pose, base: f32) -> El<'a> {
     let sprite: El<'a> = if pose.crossfade >= 1.0 || pose.prev_frame == pose.frame {
         current.into()
     } else {
-        let previous = image(handle(pose.prev_frame))
+        let previous = image(frame_handle(pose.prev_frame))
             .width(width)
             .height(height)
             .content_fit(ContentFit::Fill)
