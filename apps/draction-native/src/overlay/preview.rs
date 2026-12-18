@@ -12,7 +12,7 @@ use super::lottie::anim::ClipPlayer;
 
 /// The preview's RNG seed. Fixed, so the blink and idle-act timing is the same
 /// on every run (the engine's RNG is seeded by design).
-const PREVIEW_SEED: u64 = 0x0044_5241_4359;
+pub(crate) const PREVIEW_SEED: u64 = 0x0044_5241_4359;
 
 /// The physical pixel size the preview Lottie renders at (shown at ~150 px).
 const PREVIEW_LOTTIE_PX: u32 = 300;

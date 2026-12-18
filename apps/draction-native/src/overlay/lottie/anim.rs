@@ -1,23 +1,35 @@
-//! The marker-driven Draky Lottie clip player (step 8-3).
+//! The marker-driven Draky Lottie clip player (step 8-3, polished in 9-1).
 //!
-//! [`ClipPlayer`] wraps a [`DotLottiePlayer`] and turns the animation's eight
+//! [`ClipPlayer`] wraps a [`DotLottiePlayer`] and turns the animation's
 //! markers into a state machine: each [`State`] maps to a clip sequence (an
 //! optional one-shot intro plus a resting loop), and the player advances the
 //! current clip, lets one-shots finish, closes loops and crossfades between
 //! clips so the pose never jumps.
 //!
-//! Transition rules (step 8-3):
+//! Transition rules:
 //! * a one-shot plays to completion, then moves to the state's resting clip;
 //! * a loop changes at its end, or immediately (with a short crossfade) when
 //!   the user must see an instant reaction (hover, eat, fail and the
 //!   one-shot reactions);
 //! * every clip change crossfades over [`BLEND`] (150 ms) so no pose jumps.
+//!   The frozen outgoing frame is clamped to the clip's end, so a one-shot
+//!   that just finished crossfades from its *last* pose, not a wrapped one.
 //!
-//! `reduce_motion` renders one still frame per state and never loops.
+//! Step 9-1 additions:
+//! * **idle variations** — on top of the idle loop, small one-shot clips
+//!   (`idle_blink`, `idle_look`, `idle_tail` when the animation carries them)
+//!   fire from random-gap timers ([`variations::Scheduler`]), never two at
+//!   once;
+//! * **drag-over anticipation** — entering [`State::Hover`] plays a short
+//!   crouch-and-rebound as a whole-frame transform ([`transform`](Self::transform))
+//!   before the mouth opens;
+//! * `reduce_motion` renders one still frame per state and never loops or
+//!   schedules variations.
 
 use crate::overlay::anim::State;
 
 use super::dotlottie::DotLottiePlayer;
+use super::variations::{self, Scheduler};
 use super::{DrakyPlayer, LottieError};
 
 /// The crossfade duration between clips, 150 ms (the task's maximum).
@@ -32,6 +44,45 @@ const BURP: usize = 4;
 const FAIL: usize = 5;
 const SLEEP: usize = 6;
 const WAKE: usize = 7;
+
+/// The number of required clips.
+const REQUIRED: usize = 8;
+
+/// The optional idle-variation clip names, in [`variations`] kind order.
+const VARIATION_NAMES: [&str; variations::COUNT] = ["idle_blink", "idle_look", "idle_tail"];
+
+/// The clip index of a variation kind (required clips are `0..REQUIRED`).
+fn variation_clip(kind: usize) -> usize {
+    REQUIRED + kind
+}
+
+/// Anticipation timings, seconds, from the moment hover is entered. The
+/// crouch leads so the anticipation reads *before* the mouth opens.
+pub const ANTICIPATION_CROUCH: f32 = 0.090;
+pub const ANTICIPATION_STRETCH: f32 = 0.150;
+pub const ANTICIPATION_SETTLE: f32 = 0.300;
+/// The crouch depth and the rebound peak on `sy`.
+pub const ANTICIPATION_CROUCH_SY: f32 = 0.92;
+pub const ANTICIPATION_STRETCH_SY: f32 = 1.07;
+
+/// The `sy` of the hover anticipation at `t` seconds after entering hover.
+fn anticipation_sy(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 1.0;
+    }
+    if t < ANTICIPATION_CROUCH {
+        let u = t / ANTICIPATION_CROUCH;
+        1.0 + (ANTICIPATION_CROUCH_SY - 1.0) * u
+    } else if t < ANTICIPATION_STRETCH {
+        let u = (t - ANTICIPATION_CROUCH) / (ANTICIPATION_STRETCH - ANTICIPATION_CROUCH);
+        ANTICIPATION_CROUCH_SY + (ANTICIPATION_STRETCH_SY - ANTICIPATION_CROUCH_SY) * u
+    } else if t < ANTICIPATION_SETTLE {
+        let u = (t - ANTICIPATION_STRETCH) / (ANTICIPATION_SETTLE - ANTICIPATION_STRETCH);
+        ANTICIPATION_STRETCH_SY + (1.0 - ANTICIPATION_STRETCH_SY) * u
+    } else {
+        1.0
+    }
+}
 
 /// A clip's frame range and whether it loops.
 #[derive(Debug, Clone, Copy)]
@@ -97,7 +148,11 @@ struct Blend {
 /// The marker-driven clip player. See the module docs.
 pub struct ClipPlayer {
     player: DotLottiePlayer,
-    clips: [Clip; 8],
+    clips: [Clip; REQUIRED],
+    /// The optional idle-variation clips, in [`variations`] kind order.
+    variations: [Option<Clip>; variations::COUNT],
+    default_clip: Clip,
+    scheduler: Scheduler,
     state: State,
     intro_done: bool,
     clip: usize,
@@ -106,15 +161,24 @@ pub struct ClipPlayer {
     blend: Blend,
     reduce_motion: bool,
     output: Vec<u8>,
+    /// The player's own clock, seconds since it was created; the variation
+    /// timers and the anticipation read it.
+    clock: f32,
+    /// When hover was entered (the anticipation's time base), if hovering.
+    hover_start: Option<f32>,
+    /// The idle loop's progress, saved while a variation plays.
+    var_saved_progress: f32,
 }
 
 impl ClipPlayer {
     /// A player over an already-loaded `player`, resting in [`State::Idle`].
     ///
     /// The caller must have loaded the animation and checked its markers (see
-    /// [`super::load_and_validate`]); the eight clips are read from the
-    /// markers in [`super::REQUIRED_MARKERS`] order.
-    pub fn new(player: DotLottiePlayer, reduce_motion: bool) -> Self {
+    /// [`super::load_and_validate`]); the eight required clips are read from
+    /// the markers by name, and the optional idle-variation clips
+    /// (`idle_blink`, `idle_look`, `idle_tail`) when present. `seed` makes the
+    /// variation timers reproducible.
+    pub fn new(player: DotLottiePlayer, reduce_motion: bool, seed: u64) -> Self {
         let fps = player.frame_rate().max(1.0);
         let default_clip = Clip {
             start: 0.0,
@@ -122,7 +186,7 @@ impl ClipPlayer {
             fps,
             is_loop: false,
         };
-        let mut clips = [default_clip; 8];
+        let mut clips = [default_clip; REQUIRED];
         // Match each marker by name to its slot, so an override file with the
         // markers in a different order still maps correctly.
         let names = [
@@ -145,9 +209,23 @@ impl ClipPlayer {
                 };
             }
         }
+        let mut variations = [None; variations::COUNT];
+        for (slot, &name) in VARIATION_NAMES.iter().enumerate() {
+            if let Some(marker) = player.markers().iter().find(|m| m.name == name) {
+                variations[slot] = Some(Clip {
+                    start: marker.start,
+                    end: marker.end,
+                    fps,
+                    is_loop: false,
+                });
+            }
+        }
         Self {
             player,
             clips,
+            variations,
+            default_clip,
+            scheduler: Scheduler::new(seed, 0.0),
             state: State::Idle,
             intro_done: true,
             clip: IDLE,
@@ -163,6 +241,9 @@ impl ClipPlayer {
             },
             reduce_motion,
             output: Vec::new(),
+            clock: 0.0,
+            hover_start: None,
+            var_saved_progress: 0.0,
         }
     }
 
@@ -171,9 +252,24 @@ impl ClipPlayer {
         self.state
     }
 
+    /// The whole-frame transform to draw the current frame with: the hover
+    /// anticipation's squash and stretch (`sx`, `sy`), volume-preserving.
+    /// `(1.0, 1.0)` outside the anticipation window.
+    pub fn transform(&self) -> (f32, f32) {
+        let Some(start) = self.hover_start else {
+            return (1.0, 1.0);
+        };
+        let sy = anticipation_sy(self.clock - start).max(0.05);
+        (1.0 / sy.sqrt(), sy)
+    }
+
     /// Switch between animating and the still-frame `reduce_motion` mode.
     pub fn set_reduce_motion(&mut self, reduce: bool) {
         self.reduce_motion = reduce;
+        if reduce {
+            self.scheduler.cancel();
+            self.hover_start = None;
+        }
     }
 
     /// Ask for `state`. Immediate reactions crossfade at once; the calm states
@@ -188,13 +284,26 @@ impl ClipPlayer {
         }
         self.state = state;
         self.intro_done = false;
+        // The hover anticipation runs from the moment hover is entered.
+        self.hover_start = if state == State::Hover {
+            Some(self.clock)
+        } else {
+            None
+        };
+        // Variations only run in idle; re-anchor the timers on entering it and
+        // drop any playing variation on leaving it.
+        if state == State::Idle {
+            self.scheduler.reschedule(self.clock);
+        } else {
+            self.scheduler.cancel();
+        }
         let (intro, rest, immediate) = state_clips(state);
         let desired = intro.unwrap_or(rest);
-        let current_is_oneshot = !self.clips[self.clip].is_loop && self.progress < 1.0;
+        let current_is_oneshot = !self.clip(self.clip).is_loop && self.progress < 1.0;
         if current_is_oneshot {
             // A one-shot finishes before the next clip starts.
             self.pending = Some(desired);
-        } else if immediate || !self.clips[desired].is_loop {
+        } else if immediate || !self.clip(desired).is_loop {
             // An instant reaction (or a one-shot target): crossfade now.
             self.pending = None;
             self.start_blend_to(desired);
@@ -209,18 +318,30 @@ impl ClipPlayer {
         if self.reduce_motion {
             return;
         }
+        self.clock += dt;
         if self.blend.active {
             self.blend.progress += dt / BLEND;
             if self.blend.progress >= 1.0 {
                 self.blend.active = false;
             }
         }
-        let dur = self.clips[self.clip].duration();
+        let dur = self.clip(self.clip).duration();
         if dur > 0.0 {
             self.progress += dt / dur;
         }
 
-        let current_is_loop = self.clips[self.clip].is_loop;
+        // A playing idle variation is a one-shot; when it ends, crossfade back
+        // to the idle loop at the progress it was paused at.
+        if self.scheduler.active_kind().is_some() {
+            if self.progress >= 1.0 {
+                self.start_blend_to(IDLE);
+                self.progress = self.var_saved_progress;
+                self.scheduler.finish(self.clock);
+            }
+            return;
+        }
+
+        let current_is_loop = self.clip(self.clip).is_loop;
         if !current_is_loop && self.progress >= 1.0 {
             // The one-shot finished: note the intro, then move on.
             let (intro, _, _) = state_clips(self.state);
@@ -242,16 +363,59 @@ impl ClipPlayer {
                 self.start_blend_to(p);
             }
         }
+
+        // Schedule an idle variation: only in idle, never mid-crossfade and
+        // never while one is already playing (the scheduler enforces that).
+        if self.state == State::Idle && !self.blend.active {
+            let mut available = [false; variations::COUNT];
+            let mut durations = [0.0; variations::COUNT];
+            for kind in 0..variations::COUNT {
+                if let Some(clip) = self.variations[kind] {
+                    available[kind] = true;
+                    durations[kind] = clip.duration();
+                }
+            }
+            if let Some(decision) = self.scheduler.poll(self.clock, available, durations) {
+                self.var_saved_progress = self.progress;
+                self.start_blend_to(variation_clip(decision.kind));
+            }
+        }
     }
 
-    /// Begin a crossfade to clip `target`, freezing the current frame.
+    /// The in-flight crossfade's frozen outgoing clip and its progress, for
+    /// the transition tests. `None` when no blend is active.
+    #[cfg(test)]
+    pub fn blend_debug(&self) -> Option<(usize, f32)> {
+        self.blend
+            .active
+            .then_some((self.blend.from_clip, self.blend.from_progress))
+    }
+
+    /// The idle variation currently playing, for the timer tests.
+    #[cfg(test)]
+    pub fn variation_active(&self) -> Option<usize> {
+        self.scheduler.active_kind()
+    }
+
+    /// The clip at `index`: a required clip (`0..REQUIRED`) or an optional
+    /// variation clip (`REQUIRED + kind`).
+    fn clip(&self, index: usize) -> Clip {
+        match index.checked_sub(REQUIRED) {
+            Some(kind) => self.variations[kind].unwrap_or(self.default_clip),
+            None => self.clips[index],
+        }
+    }
+
+    /// Begin a crossfade to clip `target`, freezing the current frame. The
+    /// frozen progress is clamped to the clip's end, so a one-shot that just
+    /// finished freezes its last pose instead of a wrapped one.
     fn start_blend_to(&mut self, target: usize) {
         if target == self.clip && !self.blend.active {
             self.progress = self.progress.fract();
             return;
         }
         self.blend.from_clip = self.clip;
-        self.blend.from_progress = self.progress.fract();
+        self.blend.from_progress = self.progress.clamp(0.0, 1.0);
         self.blend.active = true;
         self.blend.progress = 0.0;
         self.blend.captured = false;
@@ -267,7 +431,7 @@ impl ClipPlayer {
         }
         if self.reduce_motion {
             let (clip, progress) = reduce_motion_pose(self.state);
-            let time = self.clips[clip].time_at(progress);
+            let time = self.clip(clip).time_at(progress);
             let frame = self.player.render(time, width, height)?.to_vec();
             self.output = frame;
             return Ok(&self.output);
@@ -276,14 +440,14 @@ impl ClipPlayer {
         // Capture the frozen outgoing frame on the blend's first render.
         if self.blend.active && !self.blend.captured {
             let time = self
-                .clips[self.blend.from_clip]
+                .clip(self.blend.from_clip)
                 .time_at(self.blend.from_progress);
             let frame = self.player.render(time, width, height)?.to_vec();
             self.blend.from_frame = frame;
             self.blend.captured = true;
         }
 
-        let time = self.clips[self.clip].time_at(self.progress.fract());
+        let time = self.clip(self.clip).time_at(self.progress.fract());
         let current = self.player.render(time, width, height)?.to_vec();
 
         if self.blend.active && self.blend.captured {

@@ -39,6 +39,8 @@ pub struct LottieWidget {
     window: f32,
     /// The display scale factor; frames render at `base * scale` physical px.
     scale: f32,
+    /// `reduce_motion`: a still frame per state, no clock, no redraws.
+    reduce_motion: bool,
 }
 
 /// The widget state: the current frame's handle and its pin.
@@ -46,17 +48,29 @@ struct LottieState {
     handle: Option<image::Handle>,
     /// Keeps the on-screen frame in the per-window image cache.
     allocation: Option<Allocation>,
+    /// The whole-frame transform (hover anticipation) the last frame was drawn
+    /// with, `(sx, sy)`.
+    transform: (f32, f32),
+    /// The player state the still frame was rendered for (`reduce_motion`).
+    last_state: Option<crate::overlay::anim::State>,
 }
 
 impl LottieWidget {
     /// A widget for the overlay window of `overlay`, sprite `base` px in a
     /// `window` px box at `scale` physical pixels per logical pixel.
-    pub fn new(overlay: &Rc<RefCell<Overlay>>, base: f32, window: f32, scale: f32) -> Self {
+    pub fn new(
+        overlay: &Rc<RefCell<Overlay>>,
+        base: f32,
+        window: f32,
+        scale: f32,
+        reduce_motion: bool,
+    ) -> Self {
         Self {
             overlay: overlay.clone(),
             base,
             window,
             scale,
+            reduce_motion,
         }
     }
 
@@ -93,6 +107,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for LottieWidget {
         State::new(LottieState {
             handle: None,
             allocation: None,
+            transform: (1.0, 1.0),
+            last_state: None,
         })
     }
 
@@ -112,12 +128,33 @@ impl Widget<Message, iced::Theme, iced::Renderer> for LottieWidget {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<LottieState>();
-        // The first frame is rendered on any event so the initial draw is not
-        // empty; later frames only on redraws.
         let redraw = match event {
             Event::Window(iced::window::Event::RedrawRequested(now)) => Some(*now),
             _ => None,
         };
+
+        if self.reduce_motion {
+            // Still frame: sync the player's state with the animator and
+            // re-render only when it changed. No clock, no periodic redraw —
+            // the state changes arrive as window messages, which rebuild the
+            // view and reach this `update`.
+            let changed = {
+                let mut overlay = self.overlay.borrow_mut();
+                overlay.sync_lottie_state();
+                let current = overlay.lottie.as_ref().map(|p| p.state());
+                current != state.last_state || state.handle.is_none()
+            };
+            if changed {
+                self.render_frame(state, renderer);
+                state.last_state = {
+                    self.overlay.borrow().lottie.as_ref().map(|p| p.state())
+                };
+            }
+            return;
+        }
+
+        // The first frame is rendered on any event so the initial draw is not
+        // empty; later frames only on redraws.
         if redraw.is_none() && state.handle.is_some() {
             return;
         }
@@ -141,6 +178,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for LottieWidget {
             shell.request_redraw_at(now + interval);
         }
 
+        // The hover anticipation transform, read once per frame for `draw`.
+        state.transform = self
+            .overlay
+            .borrow()
+            .lottie
+            .as_ref()
+            .map(|p| p.transform())
+            .unwrap_or((1.0, 1.0));
         self.render_frame(state, renderer);
     }
 
@@ -158,14 +203,19 @@ impl Widget<Message, iced::Theme, iced::Renderer> for LottieWidget {
         let Some(handle) = state.handle.as_ref() else {
             return;
         };
-        // Bottom-anchored and centred, like the overlay sprite.
+        // Bottom-anchored and centred, like the overlay sprite. The hover
+        // anticipation scales the frame about the feet (`sy`), so the bottom
+        // stays planted while the body crouches and rebounds.
+        let (sx, sy) = state.transform;
+        let width = self.base * sx;
+        let height = self.base * sy;
         let center_x = self.window / 2.0;
-        let center_y = self.window - self.base / 2.0;
+        let center_y = self.window - height / 2.0;
         let bounds = Rectangle::new(
-            Point::new(center_x - self.base / 2.0, center_y - self.base / 2.0),
-            Size::new(self.base, self.base),
+            Point::new(center_x - width / 2.0, center_y - height / 2.0),
+            Size::new(width, height),
         );
-        let node = Node::new(Size::new(self.base, self.base));
+        let node = Node::new(Size::new(width, height));
         let sprite_layout = Layout::with_offset(Vector::new(bounds.x, bounds.y), &node);
         image::draw(
             renderer,

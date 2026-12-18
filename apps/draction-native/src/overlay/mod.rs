@@ -235,6 +235,16 @@ impl Overlay {
         self.lottie.is_some()
     }
 
+    /// Sync the Lottie player's target state with the animator's. The animated
+    /// path does this on every tick; the `reduce_motion` still frame has no
+    /// tick, so its widget calls this to keep the still frame in step with a
+    /// state change (hover, a drop, an outcome).
+    pub fn sync_lottie_state(&mut self) {
+        if let Some(player) = &mut self.lottie {
+            player.set_state(self.animator.state());
+        }
+    }
+
     /// Advance the animation by the wall-clock time since the last tick.
     ///
     /// Also advances the drop-behavior flow (applying a held verdict once the

@@ -79,14 +79,16 @@ pub fn view(state: &App) -> El<'_> {
         iced::mouse::Interaction::Grab
     };
     // Smooth style with a valid Lottie draws the Lottie widget; otherwise the
-    // PNG sprite widget (step 8-3). Under `reduce_motion` the sprite widget's
-    // static key frame is used (a still frame per state, no loop).
-    let sprite: El<'static> = if has_lottie && !reduce_motion {
+    // PNG sprite widget (step 8-3). Under `reduce_motion` the Lottie widget
+    // renders its still frame per state with no clock and no redraws (step
+    // 9-1); the sprite widget does the same for the Classic style.
+    let sprite: El<'static> = if has_lottie {
         crate::overlay::lottie_widget::LottieWidget::new(
             &state.overlay,
             SPRITE_BASE * scale,
             window,
             scale,
+            reduce_motion,
         )
         .into()
     } else {
@@ -408,6 +410,34 @@ mod tests {
             });
             let _: El = view(&state);
         }
+    }
+
+    /// Under `reduce_motion` with the Smooth style the overlay draws the Lottie
+    /// widget's still frame (not the sprite), and the view builds.
+    #[test]
+    fn the_overlay_view_builds_reduce_motion_with_lottie() {
+        use crate::overlay::lottie::anim::ClipPlayer;
+        use crate::overlay::lottie::dotlottie::DotLottiePlayer;
+        use crate::overlay::lottie::{BUILTIN_LOTTIE, DrakyPlayer};
+
+        let state = App {
+            settings: Some(draction_domain::settings::Settings {
+                reduce_motion: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut player = DotLottiePlayer::new();
+        player.load(BUILTIN_LOTTIE).expect("load");
+        state.overlay.borrow_mut().set_lottie(Some(ClipPlayer::new(
+            player,
+            true,
+            crate::overlay::OVERLAY_SEED,
+        )));
+        let overlay = state.overlay.borrow();
+        assert!(overlay.has_lottie(), "the Lottie is installed");
+        drop(overlay);
+        let _: El = view(&state);
     }
 
     /// The progress ring canvas builds with and without a percent.

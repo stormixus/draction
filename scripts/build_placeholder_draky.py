@@ -6,10 +6,11 @@ friendly vector dragon that resembles the current teal sprite character.
 
 Standard library only. The output is a Lottie (Bodymovin) JSON document:
 512x512, 60 fps, transparent background, shape layers with parenting, easing
-and eight named markers (idle, hover, open_mouth, eat, burp_success,
-fail_shake, sleep, wake). Only features the dotlottie/ThorVG runtime supports
-are used: shapes, transforms, easing and parenting -- no expressions, no
-images, no text.
+and the eight required named markers (idle, hover, open_mouth, eat,
+burp_success, fail_shake, sleep, wake) plus three optional idle-variation
+markers (idle_blink, idle_look, idle_tail) the player fires from random-gap
+timers. Only features the dotlottie/ThorVG runtime supports are used: shapes,
+transforms, easing and parenting -- no expressions, no images, no text.
 
 Design notes
 ------------
@@ -53,7 +54,10 @@ BLUSH = [0.98, 0.55, 0.55, 0.55]  # cheek blush
 
 # -- Clips: name -> (start_frame, duration_frames, is_loop) -----------------
 # Order in the file and the marker order. Durations chosen so one-shots read
-# clearly and loops are long enough to breathe.
+# clearly and loops are long enough to breathe. The first eight are the
+# required markers; the last three are the optional idle variations the player
+# fires from random-gap timers (step 9-1): a blink, a look around, a tail sway.
+# Each variation is a one-shot that starts and ends at the idle pose.
 CLIPS = [
     ("idle", 192, True),
     ("hover", 96, True),
@@ -63,8 +67,12 @@ CLIPS = [
     ("fail_shake", 90, False),
     ("sleep", 330, True),
     ("wake", 96, False),
+    ("idle_blink", 24, False),
+    ("idle_look", 48, False),
+    ("idle_tail", 54, False),
 ]
 MARKER_NAMES = [c[0] for c in CLIPS]
+REQUIRED_MARKER_NAMES = MARKER_NAMES[:8]
 
 # Clip start frames, computed once.
 CLIP_START = {}
@@ -135,7 +143,9 @@ def pose_from(curves, t):
 
 def _idle():
     # One breath cycle (3.2 s). The tail and wings sway a beat behind the body
-    # (follow-through); a single blink near the end. Everything closes.
+    # (follow-through) and the pupils drift. Everything closes. Blinks are NOT
+    # baked in here: the player fires the idle_blink variation from a random
+    # 2.5-6 s timer (step 9-1), so the idle loop stays eyes-open.
     return {
         "body_sy": curve([(0, 1.0), (0.5, 1.018), (1.0, 1.0)]),
         "body_sx": curve([(0, 1.0), (0.5, 0.991), (1.0, 1.0)]),
@@ -143,7 +153,6 @@ def _idle():
         "tail_rot": curve([(0, 0.0), (0.28, 4.0), (0.62, -4.0), (0.85, 1.5), (1.0, 0.0)]),
         "wing_back": curve([(0, 0.0), (0.30, 3.0), (0.64, -3.0), (1.0, 0.0)]),
         "wing_front": curve([(0, 0.0), (0.34, 2.0), (0.68, -2.0), (1.0, 0.0)]),
-        "eyelid": curve([(0, 0.0), (0.74, 0.0), (0.775, 1.0), (0.81, 0.0), (1.0, 0.0)]),
         "pupil_dx": curve([(0, 0.0), (0.4, 1.5), (0.7, -1.5), (1.0, 0.0)]),
     }
 
@@ -166,12 +175,12 @@ def _hover():
 
 
 def _open_mouth():
-    # One-shot from idle: a small crouch (anticipation), the mouth pops open
-    # with a touch of overshoot, then everything settles back to idle.
-    p = dict(IDLE_POSE)
+    # One-shot from idle: the mouth pops open with a touch of overshoot, then
+    # everything settles back to idle. The body anticipation (a crouch before
+    # the mouth opens) is NOT baked in here: the player drives it as a
+    # whole-frame transform on hover entry (step 9-1), so the body stays at
+    # scale 1.0 and the two never double up.
     return {
-        "body_sy": curve([(0, 1.0), (0.18, 0.965), (0.42, 1.03), (0.62, 1.0), (1.0, 1.0)]),
-        "body_sx": curve([(0, 1.0), (0.18, 1.018), (0.42, 0.985), (0.62, 1.0), (1.0, 1.0)]),
         "head_dy": curve([(0, 0.0), (0.18, -2.0), (0.45, 3.0), (0.7, 0.0), (1.0, 0.0)]),
         "jaw": curve([(0, 0.0), (0.2, 0.05), (0.45, 1.0), (0.58, 0.82), (0.72, 0.9), (1.0, 0.0)]),
         "tail_rot": curve([(0, 0.0), (0.3, -5.0), (0.6, 3.0), (1.0, 0.0)]),
@@ -306,6 +315,34 @@ def _wake():
     }
 
 
+def _idle_blink():
+    # A quick blink: the eyelids drop, hold a moment, and lift. The body holds
+    # the idle pose; the player crossfades in and out of the breathing loop.
+    return {
+        "eyelid": curve([(0, 0.0), (0.3, 1.0), (0.45, 1.0), (0.7, 0.0), (1.0, 0.0)]),
+    }
+
+
+def _idle_look():
+    # A look around: the head turns to one side, back through centre to the
+    # other, then home, with a small bob; the tail follows a beat behind.
+    return {
+        "head_rot": curve([(0, 0.0), (0.25, -7.0), (0.5, 0.0), (0.75, 7.0), (1.0, 0.0)]),
+        "head_dy": curve([(0, 0.0), (0.25, 1.0), (0.5, 0.0), (0.75, 1.0), (1.0, 0.0)]),
+        "tail_rot": curve([(0, 0.0), (0.3, 3.0), (0.55, -3.0), (0.8, 1.5), (1.0, 0.0)]),
+    }
+
+
+def _idle_tail():
+    # A tail sway: the tail wags through a decaying oscillation while the body
+    # stays put and a little wing lift rides along. Ends at the idle pose.
+    return {
+        "tail_rot": curve([(0, 0.0), (0.2, 9.0), (0.4, -7.0), (0.6, 5.0), (0.8, -3.0), (1.0, 0.0)]),
+        "wing_back": curve([(0, 0.0), (0.25, 4.0), (0.5, -3.0), (0.75, 2.0), (1.0, 0.0)]),
+        "body_rot": curve([(0, 0.0), (0.3, 1.5), (0.6, -1.0), (1.0, 0.0)]),
+    }
+
+
 CLIP_MOTION = {
     "idle": _idle,
     "hover": _hover,
@@ -315,6 +352,9 @@ CLIP_MOTION = {
     "fail_shake": _fail_shake,
     "sleep": _sleep,
     "wake": _wake,
+    "idle_blink": _idle_blink,
+    "idle_look": _idle_look,
+    "idle_tail": _idle_tail,
 }
 
 

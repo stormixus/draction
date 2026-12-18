@@ -191,10 +191,6 @@ impl DrakyPlayer for DotLottiePlayer {
         &self.markers
     }
 
-    fn duration(&self) -> f32 {
-        self.duration_s
-    }
-
     fn frame_rate(&self) -> f32 {
         self.frame_rate
     }

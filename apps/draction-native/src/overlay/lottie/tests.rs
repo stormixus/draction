@@ -34,7 +34,7 @@ fn pixel(buffer: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
-fn load_exposes_markers_and_duration() {
+fn load_exposes_markers_and_frame_rate() {
     let mut player = DotLottiePlayer::new();
     player.load(TEST_LOTTIE.as_bytes()).expect("load");
 
@@ -47,8 +47,8 @@ fn load_exposes_markers_and_duration() {
     assert_eq!(markers[1].start, 40.0);
     assert_eq!(markers[1].end, 50.0);
 
-    // 60 frames at 30 fps = 2 s.
-    assert!((player.duration() - 2.0).abs() < 0.01, "duration");
+    // 60 frames over 2 s = 30 fps.
+    assert!((player.frame_rate() - 30.0).abs() < 0.5, "frame rate");
 }
 
 #[test]
@@ -165,10 +165,10 @@ fn render_before_load_and_bad_sizes_error() {
 }
 
 #[test]
-fn markers_and_duration_are_empty_before_load() {
+fn markers_and_frame_rate_are_empty_before_load() {
     let player = DotLottiePlayer::new();
     assert!(player.markers().is_empty());
-    assert_eq!(player.duration(), 0.0);
+    assert_eq!(player.frame_rate(), 0.0);
 }
 
 /// Render a few state frames to PNGs for a visual check. Gated behind
@@ -208,8 +208,9 @@ fn preview_draky_frames_to_png() {
     println!("wrote {} preview frames to {dir}", frames.len());
 }
 
-/// The built-in placeholder Draky (step 8-3) must load, expose all eight
-/// markers and render content. This pins the generated asset to the runtime.
+/// The built-in placeholder Draky (step 8-3, variations in 9-1) must load,
+/// expose the eight required markers plus the three idle-variation markers and
+/// render content. This pins the generated asset to the runtime.
 #[test]
 fn builtin_placeholder_draky_loads_and_renders() {
     const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
@@ -226,19 +227,22 @@ fn builtin_placeholder_draky_loads_and_renders() {
             "fail_shake",
             "hover",
             "idle",
+            "idle_blink",
+            "idle_look",
+            "idle_tail",
             "open_mouth",
             "sleep",
             "wake",
         ],
-        "all eight markers must be present"
+        "the eight required markers and the three idle variations must be present"
     );
 
-    // 1081 frames at 60 fps.
+    // 60 fps.
     assert!(
-        (player.duration() - 1081.0 / 60.0).abs() < 0.05,
-        "duration {}, got {}",
-        1081.0 / 60.0,
-        player.duration()
+        (player.frame_rate() - 60.0).abs() < 0.5,
+        "frame rate {}, got {}",
+        60.0,
+        player.frame_rate()
     );
 
     // A frame in the middle of idle renders the dragon (opaque body pixels).
@@ -258,7 +262,7 @@ fn clip_player_drives_states_and_reduce_motion() {
         p.load(BYTES).expect("load");
         p
     };
-    let mut cp = ClipPlayer::new(make(), false);
+    let mut cp = ClipPlayer::new(make(), false, 1234);
     for state in [
         State::Idle,
         State::Hover,
@@ -276,7 +280,7 @@ fn clip_player_drives_states_and_reduce_motion() {
         assert!(cp.render(64, 64).is_ok(), "state {state:?} renders");
     }
 
-    let mut rm = ClipPlayer::new(make(), true);
+    let mut rm = ClipPlayer::new(make(), true, 1234);
     rm.set_state(State::Sleep);
     let sleep = rm.render(64, 64).expect("render").to_vec();
     rm.tick(0.5);
@@ -285,6 +289,131 @@ fn clip_player_drives_states_and_reduce_motion() {
     rm.set_state(State::Idle);
     let idle = rm.render(64, 64).expect("render").to_vec();
     assert_ne!(sleep, idle, "reduce_motion still differs per state");
+}
+
+/// The three idle-variation clips each render the dragon at their mid-frame
+/// (the flicker check walks the eight states, not the variations).
+#[test]
+fn idle_variation_clips_render_content() {
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let mut player = DotLottiePlayer::new();
+    player.load(BYTES).expect("load");
+    let fps = player.frame_rate();
+    for name in ["idle_blink", "idle_look", "idle_tail"] {
+        let marker = player
+            .markers()
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("the {name} marker"));
+        let mid = (marker.start + marker.end) / 2.0 / fps;
+        let buffer = player.render(mid, 256, 256).expect("render");
+        let opaque = buffer.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(
+            opaque > 5000,
+            "{name} should render the dragon, got {opaque} opaque pixels"
+        );
+    }
+}
+
+/// A ClipPlayer over the built-in Draky, for the 9-1 behaviour tests.
+fn make_draky(reduce: bool, seed: u64) -> ClipPlayer {
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let mut player = DotLottiePlayer::new();
+    player.load(BYTES).expect("load");
+    ClipPlayer::new(player, reduce, seed)
+}
+
+/// A one-shot that just finished must crossfade from its LAST pose, not a
+/// wrapped one: the frozen progress is clamped to the clip's end. The old
+/// `fract` froze the one-shot's start (progress ~0), a visible pose jump on
+/// every reaction. The burp one-shot is clip index 4.
+#[test]
+fn a_finished_one_shot_crossfades_from_its_end_pose() {
+    let mut cp = make_draky(false, 1234);
+    cp.set_state(State::Success); // the burp one-shot, then idle
+    // Step finely until the burp has finished and the crossfade back to idle
+    // has started (its frozen clip is the burp, index 4).
+    let mut frozen = None;
+    for _ in 0..2000 {
+        cp.tick(1.0 / 240.0);
+        if let Some((from_clip, from_progress)) = cp.blend_debug()
+            && from_clip == 4
+        {
+            frozen = Some(from_progress);
+            break;
+        }
+    }
+    let from = frozen.expect("the burp one-shot should finish and crossfade");
+    assert!(
+        from >= 0.99,
+        "the frozen frame should be the one-shot's end pose (1.0), got {from}"
+    );
+}
+
+/// The hover anticipation: a crouch-and-rebound transform that starts at rest,
+/// bottoms out near 0.92 within the crouch window, and settles back to 1.0.
+#[test]
+fn hover_anticipation_crouches_then_settles() {
+    let mut cp = make_draky(false, 1234);
+    // Outside hover there is no transform.
+    assert_eq!(cp.transform(), (1.0, 1.0));
+    cp.set_state(State::Hover);
+    // At hover entry the anticipation starts from rest.
+    let (_, sy) = cp.transform();
+    assert!((sy - 1.0).abs() < 1e-3, "hover starts at rest, got sy={sy}");
+    // ~83 ms in: inside the 90 ms crouch window, near the 0.92 bottom.
+    for _ in 0..5 {
+        cp.tick(1.0 / 60.0);
+    }
+    let (_, sy) = cp.transform();
+    assert!(sy < 0.95, "the crouch should be near 0.92, got sy={sy}");
+    // Past the 300 ms settle window: back to rest, volume preserved.
+    for _ in 0..20 {
+        cp.tick(1.0 / 60.0);
+    }
+    let (sx, sy) = cp.transform();
+    assert!((sy - 1.0).abs() < 1e-3, "the anticipation should settle, got sy={sy}");
+    assert!((sx - 1.0).abs() < 1e-3, "sx should settle too, got sx={sx}");
+}
+
+/// `reduce_motion` has no timers: ticking never animates, no idle variation is
+/// ever scheduled, and the still frame is stable over a long run.
+#[test]
+fn reduce_motion_has_no_timers_and_a_still_frame() {
+    let mut cp = make_draky(true, 1234);
+    cp.set_state(State::Idle);
+    let first = cp.render(64, 64).expect("render").to_vec();
+    // 10 s at 60 fps — long past any blink gap.
+    for _ in 0..600 {
+        cp.tick(1.0 / 60.0);
+    }
+    let later = cp.render(64, 64).expect("render").to_vec();
+    assert_eq!(first, later, "reduce_motion must not animate");
+    assert_eq!(cp.variation_active(), None, "no variation under reduce_motion");
+}
+
+/// The idle variations fire from the timers (an injected clock via `tick`) and
+/// the player returns to the idle loop afterwards, rendering throughout.
+#[test]
+fn idle_variations_fire_and_return_to_idle() {
+    let mut cp = make_draky(false, 1234);
+    // The blink gap is 2.5-6 s; within 10 s a variation must fire.
+    let mut fired = false;
+    for _ in 0..600 {
+        cp.tick(1.0 / 60.0);
+        if cp.variation_active().is_some() {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "no idle variation fired in 10 s");
+    // Play the variation out and past its crossfade; the player must keep
+    // rendering and return to the idle loop without panicking.
+    for _ in 0..180 {
+        cp.tick(1.0 / 60.0);
+        assert!(cp.render(64, 64).is_ok(), "renders through the variation");
+    }
+    assert_eq!(cp.state(), State::Idle, "still idle after the variation");
 }
 
 /// `load_and_validate` rejects bytes that do not load and a Lottie that lacks a

@@ -15,14 +15,14 @@
 
 pub mod anim;
 pub mod dotlottie;
+pub mod variations;
 
-/// The shared test animation (used by the unit tests and the flicker check).
+/// The shared test animation (used by the unit tests).
+#[cfg(test)]
 pub(crate) mod testdata;
 
 #[cfg(test)]
 mod tests;
-
-pub mod widget;
 
 use std::path::Path;
 
@@ -188,14 +188,9 @@ pub trait DrakyPlayer {
     fn load(&mut self, bytes: &[u8]) -> Result<(), LottieError>;
 
     /// The animation's markers, in file order. Empty until a load succeeds.
-    // Part of the player API the overlay's marker-driven animation (step 8-3)
-    // will call; the unit tests exercise it. Not wired into the binary yet, so
-    // it reads as dead until then (the 4-2 engine-state precedent).
-    #[allow(dead_code)]
+    /// The marker-driven clip player (step 8-3) reads the eight required clips
+    /// and the idle variations from these.
     fn markers(&self) -> &[LottieMarker];
-
-    /// The animation's duration in seconds; `0.0` when nothing is loaded.
-    fn duration(&self) -> f32;
 
     /// The animation's frame rate (frames per second); `0.0` when nothing is
     /// loaded. Marker frames are converted to seconds with this rate.

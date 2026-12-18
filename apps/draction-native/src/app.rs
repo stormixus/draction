@@ -308,14 +308,20 @@ impl App {
         match crate::overlay::lottie::load_and_validate(&mut player, &bytes) {
             Ok(()) => {
                 tracing::info!(?source, "Draky Lottie loaded");
-                let clip =
-                    crate::overlay::lottie::anim::ClipPlayer::new(player, reduce_motion);
+                let clip = crate::overlay::lottie::anim::ClipPlayer::new(
+                    player,
+                    reduce_motion,
+                    crate::overlay::OVERLAY_SEED,
+                );
                 // The overlay and the previews each need their own player.
                 self.overlay.borrow_mut().set_lottie(Some(clip));
                 let mut second = crate::overlay::lottie::dotlottie::DotLottiePlayer::new();
                 if crate::overlay::lottie::load_and_validate(&mut second, &bytes).is_ok() {
-                    let clip2 =
-                        crate::overlay::lottie::anim::ClipPlayer::new(second, reduce_motion);
+                    let clip2 = crate::overlay::lottie::anim::ClipPlayer::new(
+                        second,
+                        reduce_motion,
+                        crate::overlay::preview::PREVIEW_SEED,
+                    );
                     self.draky_preview.set_lottie(Some(clip2));
                 }
             }
