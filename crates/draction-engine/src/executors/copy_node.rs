@@ -6,23 +6,34 @@ use std::path::Path;
 
 pub struct CopyNode;
 
+/// The destination folder the copy node writes into, resolved exactly as
+/// `execute` resolves it (shared with `write_targets` for the safety gate).
+fn resolve_dest(params: &Value) -> Result<std::path::PathBuf> {
+    let dest_dir = params["dest"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("copy node: missing 'dest' param"))?;
+
+    // Expand ~ to home dir
+    let dest_dir = if let Some(rest) = dest_dir.strip_prefix("~/") {
+        dirs::home_dir()
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve home dir"))?
+            .join(rest)
+    } else {
+        std::path::PathBuf::from(dest_dir)
+    };
+    Ok(dest_dir)
+}
+
 #[async_trait]
 impl NodeExecutor for CopyNode {
     fn kind(&self) -> &'static str { "copy" }
 
+    fn write_targets(&self, _ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(vec![resolve_dest(params)?])
+    }
+
     async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
-        let dest_dir = params["dest"].as_str()
-            .ok_or_else(|| anyhow::anyhow!("copy node: missing 'dest' param"))?;
-
-        // Expand ~ to home dir
-        let dest_dir = if let Some(rest) = dest_dir.strip_prefix("~/") {
-            dirs::home_dir()
-                .ok_or_else(|| anyhow::anyhow!("cannot resolve home dir"))?
-                .join(rest)
-        } else {
-            std::path::PathBuf::from(dest_dir)
-        };
-
+        let dest_dir = resolve_dest(&params)?;
         let src = Path::new(&ctx.work_dir);
         if !src.exists() {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));

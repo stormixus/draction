@@ -1,18 +1,32 @@
-use crate::node_registry::{Artifact, NodeContext, NodeRegistry};
+use crate::node_registry::{Artifact, NodeContext, NodeExecutor, NodeRegistry};
 use draction_domain::workflow::Workflow;
 use anyhow::Result;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tracing::{info, error};
+
+/// A check run directly before each node executes, so a write target that can
+/// only be known during the run is still gated. Returning `Err` aborts the run
+/// with that error (the safety gate turns it into a `SAFETY_BLOCKED` row).
+pub type WriteGuard = Arc<dyn Fn(&dyn NodeExecutor, &NodeContext, &Value) -> Result<()> + Send + Sync>;
 
 pub struct WorkflowEngine {
     pub registry: NodeRegistry,
+    write_guard: Option<WriteGuard>,
 }
 
 impl WorkflowEngine {
     pub fn new(registry: NodeRegistry) -> Self {
-        Self { registry }
+        Self { registry, write_guard: None }
+    }
+
+    /// Attach a [`WriteGuard`] that runs before every node executes.
+    pub fn with_write_guard(mut self, guard: WriteGuard) -> Self {
+        self.write_guard = Some(guard);
+        self
     }
 
     /// Execute a workflow with level-based parallelism.
@@ -101,6 +115,7 @@ impl WorkflowEngine {
                     .collect();
 
             // Build parallel futures for this level.
+            let guard = &self.write_guard;
             let mut futures: FuturesUnordered<_> = level_nodes
                 .iter()
                 .zip(exec_results.into_iter())
@@ -113,6 +128,13 @@ impl WorkflowEngine {
                             Ok(e) => e,
                             Err(e) => return (node.id.as_str(), Err(e)),
                         };
+                        // Safety gate: re-check this node's write targets right
+                        // before it runs, for targets only knowable during the run.
+                        if let Some(g) = guard
+                            && let Err(e) = g(executor, ctx, &params)
+                        {
+                            return (node.id.as_str(), Err(e));
+                        }
                         info!(
                             run_id = %ctx.run_id,
                             node_id = %node.id,

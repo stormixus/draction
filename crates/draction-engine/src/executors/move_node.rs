@@ -15,15 +15,25 @@ fn expand_home(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(p)
 }
 
+/// The destination folder the move node writes into, resolved exactly as
+/// `execute` resolves it (shared with `write_targets` for the safety gate).
+fn resolve_dest(params: &Value) -> Result<std::path::PathBuf> {
+    let dest_dir_str = params["dest"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("move node: missing 'dest' param"))?;
+    Ok(expand_home(dest_dir_str))
+}
+
 #[async_trait]
 impl NodeExecutor for MoveNode {
     fn kind(&self) -> &'static str { "move" }
 
-    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
-        let dest_dir_str = params["dest"].as_str()
-            .ok_or_else(|| anyhow::anyhow!("move node: missing 'dest' param"))?;
+    fn write_targets(&self, _ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(vec![resolve_dest(params)?])
+    }
 
-        let dest_dir = expand_home(dest_dir_str);
+    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
+        let dest_dir = resolve_dest(&params)?;
         let src = Path::new(&ctx.work_dir);
         if !src.exists() {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));

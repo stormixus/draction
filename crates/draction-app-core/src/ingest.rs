@@ -169,7 +169,7 @@ pub async fn run_matched_rules(
         if let Some(action) = outcome.action {
             actions.push(action);
         }
-        if outcome.failed && settings.auto_retry {
+        if outcome.failed && !outcome.safety_blocked && settings.auto_retry {
             schedule_auto_retry(runtime, event_id, rule, workflow, &current);
         }
     }

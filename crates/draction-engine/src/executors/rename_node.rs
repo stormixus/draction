@@ -7,33 +7,40 @@ use std::path::Path;
 
 pub struct RenameNode;
 
+/// The path the rename node renames the source file to, resolved exactly as
+/// `execute` resolves it (shared with `write_targets` for the safety gate).
+fn resolve_dest(ctx: &NodeContext, params: &Value) -> Result<std::path::PathBuf> {
+    let pattern = params["pattern"].as_str().unwrap_or("{name}.{ext}");
+
+    let src = Path::new(&ctx.work_dir);
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let date = Local::now().format("%Y-%m-%d").to_string();
+
+    let new_name = pattern
+        .replace("{name}", stem)
+        .replace("{ext}", ext)
+        .replace("{date}", &date);
+
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(&new_name))
+}
+
 #[async_trait]
 impl NodeExecutor for RenameNode {
     fn kind(&self) -> &'static str { "rename" }
 
-    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
-        let pattern = params["pattern"].as_str().unwrap_or("{name}.{ext}");
+    fn write_targets(&self, ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(vec![resolve_dest(ctx, params)?])
+    }
 
+    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
         let src = Path::new(&ctx.work_dir);
         if !src.exists() {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));
         }
 
-        let stem = src.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let ext = src.extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let date = Local::now().format("%Y-%m-%d").to_string();
-
-        let new_name = pattern
-            .replace("{name}", stem)
-            .replace("{ext}", ext)
-            .replace("{date}", &date);
-
-        let parent = src.parent().unwrap_or_else(|| Path::new("."));
-        let dest = parent.join(&new_name);
+        let dest = resolve_dest(ctx, &params)?;
 
         tokio::fs::rename(src, &dest).await?;
 

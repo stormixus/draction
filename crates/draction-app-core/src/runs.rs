@@ -11,6 +11,7 @@ use std::path::Path;
 
 use crate::store::{ensure_rules, ensure_workflows, expand_path, expand_workflow_params};
 use crate::{DractionRuntime, RunSummary};
+use crate::safety;
 
 /// Outcome of running one workflow for an ingested file.
 #[derive(Debug, Clone)]
@@ -20,6 +21,9 @@ pub struct RunOutcome {
     pub action: Option<String>,
     /// True when the workflow failed; the run row is `failed`.
     pub failed: bool,
+    /// True when the safety gate blocked the run (path scope or dangerous
+    /// node). Such a run is never auto-retried.
+    pub safety_blocked: bool,
     /// The file's final location after the run, when a node reported one
     /// (a move or rename node). `None` on failure.
     pub final_path: Option<String>,
@@ -128,8 +132,24 @@ impl DractionRuntime {
         });
 
         let expanded = expand_workflow_params(&self.base_dir, workflow);
+
+        // Safety gate (step 7-1): read the current settings and check every
+        // node before any of them runs, so a blocked workflow changes nothing.
+        let settings = self.load_settings().await?;
+        let scopes = safety::build_scope_set(self, &settings).await;
+        if let Some(block) = safety::check_workflow(&expanded, work_dir, &settings, &scopes) {
+            return self.record_failed_run(
+                run_id,
+                event_id,
+                rule,
+                workflow,
+                block.error_payload(),
+                true,
+            );
+        }
+
         let registry = draction_engine::default_registry();
-        let engine = WorkflowEngine::new(registry);
+        let engine = WorkflowEngine::new(registry).with_write_guard(safety::write_guard(scopes));
 
         match engine
             .execute(run_id, event_id, &expanded, &work_dir.to_string_lossy())
@@ -175,47 +195,75 @@ impl DractionRuntime {
                     rule_id: Some(rule.id.clone()),
                     action: Some(summary),
                     failed: false,
+                    safety_blocked: false,
                     final_path,
                 })
             }
             Err(error) => {
-                let error_payload = json!({
-                    "code": "WORKFLOW_ERROR",
-                    "message": error.to_string(),
-                    "retryable": false,
-                });
-
-                self.db.update_run_status(
-                    run_id,
-                    "failed",
-                    Some(&Utc::now().to_rfc3339()),
-                    Some(&error_payload.to_string()),
-                    Some("[]"),
-                )?;
-
-                self.event_bus.emit(Envelope {
-                    channel: "events".to_string(),
-                    payload: json!({
-                        "type": "RUN_FAILED",
-                        "runId": run_id,
-                        "eventId": event_id,
-                        "ruleId": rule.id,
-                        "workflowId": workflow.id,
-                        "failedNodeId": null,
-                        "error": error_payload,
-                        "partialArtifacts": [],
-                    }),
-                });
-
-                Ok(RunOutcome {
-                    run_id: Some(run_id.to_string()),
-                    rule_id: Some(rule.id.clone()),
-                    action: Some(format!("{} failed: {}", rule.name, error)),
-                    failed: true,
-                    final_path: None,
-                })
+                // A write-guard rejection carries the SafetyBlock; anything
+                // else is an ordinary workflow error.
+                let (error_payload, safety_blocked) =
+                    if let Some(block) = error.downcast_ref::<safety::SafetyBlock>() {
+                        (block.error_payload(), true)
+                    } else {
+                        (
+                            json!({
+                                "code": "WORKFLOW_ERROR",
+                                "message": error.to_string(),
+                                "retryable": false,
+                            }),
+                            false,
+                        )
+                    };
+                self.record_failed_run(run_id, event_id, rule, workflow, error_payload, safety_blocked)
             }
         }
+    }
+
+    /// Record a failed run row plus its RUN_FAILED event and build the outcome.
+    fn record_failed_run(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        error_payload: Value,
+        safety_blocked: bool,
+    ) -> Result<RunOutcome> {
+        self.db.update_run_status(
+            run_id,
+            "failed",
+            Some(&Utc::now().to_rfc3339()),
+            Some(&error_payload.to_string()),
+            Some("[]"),
+        )?;
+
+        self.event_bus.emit(Envelope {
+            channel: "events".to_string(),
+            payload: json!({
+                "type": "RUN_FAILED",
+                "runId": run_id,
+                "eventId": event_id,
+                "ruleId": rule.id,
+                "workflowId": workflow.id,
+                "failedNodeId": null,
+                "error": error_payload,
+                "partialArtifacts": [],
+            }),
+        });
+
+        let message = error_payload
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("workflow error");
+        Ok(RunOutcome {
+            run_id: Some(run_id.to_string()),
+            rule_id: Some(rule.id.clone()),
+            action: Some(format!("{} failed: {}", rule.name, message)),
+            failed: true,
+            safety_blocked,
+            final_path: None,
+        })
     }
 
     /// Re-execute a failed run's workflow against the event's file as a NEW run.

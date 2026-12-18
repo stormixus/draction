@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, RwLock};
 pub mod ingest;
 pub mod rules;
 pub mod runs;
+pub mod safety;
 pub mod settings_ops;
 pub mod single_instance;
 pub mod store;
@@ -202,6 +203,12 @@ impl DractionRuntime {
 
         store::ensure_rules(&runtime.base_dir).await?;
         store::ensure_workflows(&runtime.base_dir).await?;
+
+        // One-time migration of the saved path scopes (step 7-1). Best effort:
+        // a failure here must not brick the app, the gate still runs.
+        if let Err(e) = safety::migrate_safety_scopes(&runtime.base_dir).await {
+            tracing::warn!("Safety scope migration failed: {e}");
+        }
 
         // Undo limits are user settings; apply whatever is persisted right away.
         let settings = Settings::load(&runtime.base_dir).await?;

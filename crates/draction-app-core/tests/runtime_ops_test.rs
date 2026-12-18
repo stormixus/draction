@@ -759,7 +759,13 @@ async fn match_policy_controls_how_many_rules_run() {
         let runtime = runtime_in(&tmp).await;
         add_txt_to_custom_rule(&base);
 
-        let settings = settings_with(|s| s.match_policy = policy.to_string());
+        // The custom rule moves into `<base>/Custom`, which is not one of the
+        // default path scopes, so allow it for this chaining test.
+        let settings = settings_with(|s| {
+            s.match_policy = policy.to_string();
+            s.allowed_path_scopes
+                .push(base.join("Custom").to_string_lossy().to_string());
+        });
         settings.save(&base).await.unwrap();
 
         let src_dir = TempDir::new().unwrap();

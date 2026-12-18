@@ -25,6 +25,14 @@ pub struct Artifact {
 pub trait NodeExecutor: Send + Sync {
     fn kind(&self) -> &'static str;
     async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput>;
+
+    /// The file-system paths this node would write to, resolved with the same
+    /// logic `execute` uses (no second copy of the resolution). Used by the
+    /// safety preflight to check write scopes before anything runs. The
+    /// default is empty: nodes that never write files (e.g. webhook) keep it.
+    fn write_targets(&self, _ctx: &NodeContext, _params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct NodeRegistry {
