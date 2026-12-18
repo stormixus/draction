@@ -189,8 +189,10 @@ pub struct App {
     pub draky_preview: DrakyPreview,
 
     /// The Draky overlay window: its animation plus position, drag and sleep
-    /// bookkeeping.
-    pub overlay: Overlay,
+    /// bookkeeping. Shared with the overlay's sprite widget, which drives the
+    /// animation clock on its own window's redraws (step 8-1) so the idle tick
+    /// never rebuilds the main window.
+    pub overlay: std::rc::Rc<std::cell::RefCell<Overlay>>,
 
     /// The generation of the overlay ingest whose progress is being shown, so
     /// the progress subscription is only built while there is a channel to read
@@ -242,7 +244,9 @@ impl Default for App {
             drop_hovering: false,
             drop_batch: DropBatch::default(),
             draky_preview: DrakyPreview::new(Config::default(), DrakyState::Idle),
-            overlay: Overlay::new(Config::default()),
+            overlay: std::rc::Rc::new(std::cell::RefCell::new(Overlay::new(
+                Config::default(),
+            ))),
             overlay_ingest_generation: None,
             tray: None,
             now: Utc::now(),

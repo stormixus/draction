@@ -32,15 +32,15 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             None => Some(iced::Task::none()),
         },
         Message::OverlayFilesHovered => {
-            state.overlay.hover();
+            state.overlay.borrow_mut().hover();
             Some(iced::Task::none())
         }
         Message::OverlayFilesHoveredLeft => {
-            state.overlay.leave();
+            state.overlay.borrow_mut().leave();
             Some(iced::Task::none())
         }
         Message::OverlayFileDropped(path) => {
-            state.overlay.mark_activity();
+            state.overlay.borrow_mut().mark_activity();
             // The first file of the batch starts the eat: the flow moves to
             // Eating, the chew frames follow the file type and the reaction
             // bubble shows. Later files just join the batch.
@@ -48,7 +48,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
                 let is_dir = path.is_dir();
                 let (personality, locale) = overlay_voice(state);
                 let generation =
-                    state.overlay.drop_started(path, is_dir, personality, locale);
+                    state.overlay.borrow_mut().drop_started(path, is_dir, personality, locale);
                 state.drop_batch.set_overlay_generation(generation);
             }
             state.drop_batch.push(path.clone());
@@ -56,22 +56,20 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
         }
         Message::OverlayWindowOpened => Some(overlay_window_opened(state)),
         Message::OverlayWindowClosed => {
-            state.overlay.window_id = None;
+            state.overlay.borrow_mut().window_id = None;
             Some(iced::Task::none())
         }
         Message::OverlayMoved(point) => {
-            state.overlay.record_move([point.x, point.y]);
+            state.overlay.borrow_mut().record_move([point.x, point.y]);
             Some(iced::Task::none())
         }
-        Message::OverlayTick => {
-            state.overlay.tick();
-            state.overlay.check_sleep();
-            Some(iced::Task::none())
-        }
+        // The sprite widget drives the animation clock; this message only
+        // rebuilds the view after a behavior transition it detected.
+        Message::OverlayViewRefresh => Some(iced::Task::none()),
         Message::OverlaySettleCheck => Some(overlay_settle(state)),
         Message::OverlaySnapStep => Some(overlay_snap_step(state)),
         Message::OverlayMonitorSize(size) => {
-            state.overlay.set_monitor_size(size.map(|s| [s.width, s.height]));
+            state.overlay.borrow_mut().set_monitor_size(size.map(|s| [s.width, s.height]));
             Some(iced::Task::none())
         }
         _ => None,
@@ -134,7 +132,7 @@ pub(super) fn ingest_finished(
         .map(|s| (s.toast_on_success, s.toast_on_failure))
         .unwrap_or((true, true));
 
-    state.overlay.ingest_finished(
+    state.overlay.borrow_mut().ingest_finished(
         generation,
         verdict,
         personality,
@@ -152,14 +150,14 @@ pub(super) fn ingest_finished(
 /// press drags it. The drag is a modal loop that ends on release, so the second
 /// press of a double click still arrives here and is recognised.
 fn overlay_pressed(state: &mut App) -> iced::Task<Message> {
-    let double = state.overlay.register_press(Instant::now());
-    state.overlay.mark_activity();
+    let double = state.overlay.borrow_mut().register_press(Instant::now());
+    state.overlay.borrow_mut().mark_activity();
 
     if double {
         return super::window::show_main_window(state);
     }
-    state.overlay.begin_drag();
-    match state.overlay.window_id {
+    state.overlay.borrow_mut().begin_drag();
+    match state.overlay.borrow().window_id {
         Some(overlay) => iced::window::drag(overlay),
         None => iced::Task::none(),
     }
@@ -168,12 +166,12 @@ fn overlay_pressed(state: &mut App) -> iced::Task<Message> {
 /// The overlay window finished opening: greet with a wave, apply the macOS
 /// platform tweaks and learn the monitor size for the clamp and the snap.
 fn overlay_window_opened(state: &mut App) -> iced::Task<Message> {
-    let Some(overlay) = state.overlay.window_id else {
+    let Some(overlay) = state.overlay.borrow().window_id else {
         return iced::Task::none();
     };
     // The overlay greets with a wave each time it opens, mirroring React's
     // wave-on-mount.
-    state.overlay.greet();
+    state.overlay.borrow_mut().greet();
     let tweaks = iced::Task::batch([
         platform::apply(overlay).discard(),
         iced::window::monitor_size(overlay).map(Message::OverlayMonitorSize),
@@ -191,36 +189,36 @@ fn overlay_window_opened(state: &mut App) -> iced::Task<Message> {
 /// The drag has been still long enough: clamp to the monitor, then snap to the
 /// nearest corner (when enabled) or persist where the drag left it.
 fn overlay_settle(state: &mut App) -> iced::Task<Message> {
-    if !state.overlay.settle_due() {
+    if !state.overlay.borrow().settle_due() {
         return iced::Task::none();
     }
-    state.overlay.move_pending = false;
+    state.overlay.borrow_mut().move_pending = false;
     // The drag is over: later `Moved` events (the snap animation's own) no
     // longer count towards a settle.
-    state.overlay.dragging = false;
+    state.overlay.borrow_mut().dragging = false;
 
-    let Some(pos) = state.overlay.position else {
+    let Some(pos) = state.overlay.borrow().position else {
         return iced::Task::none();
     };
     let scale = draky_scale(state.settings.as_ref());
     let window_size = [BASE_SIZE * scale, BASE_SIZE * scale];
 
     // Clamp to the monitor the window is on.
-    let pos = match state.overlay.monitor_size() {
+    let pos = match state.overlay.borrow().monitor_size() {
         Some(monitor) => position::clamp_to_monitor(pos, window_size, monitor),
         None => pos,
     };
-    state.overlay.position = Some(pos);
+    state.overlay.borrow_mut().position = Some(pos);
 
     let snap_enabled = state
         .settings
         .as_ref()
         .is_some_and(|s| s.draky_snap_to_corner);
     if snap_enabled
-        && let Some(monitor) = state.overlay.monitor_size()
+        && let Some(monitor) = state.overlay.borrow().monitor_size()
     {
         let target = position::nearest_corner(pos, window_size, monitor);
-        state.overlay.start_snap(target);
+        state.overlay.borrow_mut().start_snap(target);
         return iced::Task::none();
     }
 
@@ -231,15 +229,15 @@ fn overlay_settle(state: &mut App) -> iced::Task<Message> {
 
 /// One step of the corner-snap animation; persists the position once it lands.
 fn overlay_snap_step(state: &mut App) -> iced::Task<Message> {
-    let Some(overlay) = state.overlay.window_id else {
+    let Some(overlay) = state.overlay.borrow().window_id else {
         return iced::Task::none();
     };
-    let Some(pos) = state.overlay.snap_step() else {
+    let Some(pos) = state.overlay.borrow_mut().snap_step() else {
         return iced::Task::none();
     };
 
     let task = iced::window::move_to(overlay, iced::Point::new(pos[0], pos[1]));
-    if !state.overlay.snapping() {
+    if !state.overlay.borrow().snapping() {
         // This step landed the snap: persist the final position.
         persist_overlay_position(state);
     }
@@ -249,7 +247,7 @@ fn overlay_snap_step(state: &mut App) -> iced::Task<Message> {
 /// Open the overlay window at the persisted position, or the default.
 /// Crate-visible: the snapshot flow opens it for the overlay screenshot.
 pub(crate) fn open_overlay(state: &mut App) -> iced::Task<Message> {
-    if state.overlay.window_id.is_some() {
+    if state.overlay.borrow().window_id.is_some() {
         return iced::Task::none();
     }
 
@@ -261,7 +259,7 @@ pub(crate) fn open_overlay(state: &mut App) -> iced::Task<Message> {
         .runtime
         .as_ref()
         .and_then(|runtime| position::load(&runtime.base_dir).overlay_position);
-    state.overlay.position = persisted;
+    state.overlay.borrow_mut().position = persisted;
     let position = persisted.unwrap_or(position::DEFAULT_POSITION);
 
     let always_on_top = state
@@ -284,7 +282,7 @@ pub(crate) fn open_overlay(state: &mut App) -> iced::Task<Message> {
         },
         ..iced::window::Settings::default()
     });
-    state.overlay.window_id = Some(id);
+    state.overlay.borrow_mut().window_id = Some(id);
     // The open task completes once the window exists, which is the reliable
     // signal to apply the platform tweaks (the window-event stream restarts
     // when the overlay id changes, so it is not a safe trigger).
@@ -293,7 +291,7 @@ pub(crate) fn open_overlay(state: &mut App) -> iced::Task<Message> {
 
 /// Close the overlay window.
 pub(super) fn close_overlay(state: &mut App) -> iced::Task<Message> {
-    match state.overlay.window_id.take() {
+    match state.overlay.borrow_mut().window_id.take() {
         Some(id) => iced::window::close(id),
         None => iced::Task::none(),
     }
@@ -304,7 +302,7 @@ fn persist_overlay_position(state: &mut App) {
     let Some(runtime) = state.runtime.as_ref() else {
         return;
     };
-    let Some(pos) = state.overlay.position else {
+    let Some(pos) = state.overlay.borrow().position else {
         return;
     };
     let mut ui_state = position::load(&runtime.base_dir);

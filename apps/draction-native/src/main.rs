@@ -19,6 +19,7 @@ mod platform;
 mod safety_reason;
 mod shell;
 mod snapshot;
+mod snapshot_flicker;
 mod snapshot_gif;
 mod snapshot_seed;
 mod snapshot_shots;
@@ -82,6 +83,11 @@ fn boot() -> (App, Task<Message>) {
     // The OS theme mode, so `"system"` resolves to light or dark at once.
     let system_theme = iced::system::theme().map(Message::SystemTheme);
 
+    // Decode the 64 sprite frames to RGBA on a background thread so the
+    // overlay's (and the previews') first frame finds the `from_rgba` handles
+    // ready instead of blocking on the decode.
+    std::thread::spawn(crate::overlay::sprite::warm);
+
     // The tray icon and the macOS app menu need the event loop running on the
     // main thread, so they wait for this message instead of boot.
     let desktop_integration = Task::perform(async {}, |_| Message::DesktopIntegration);
@@ -107,7 +113,7 @@ fn view(state: &App, window: window::Id) -> Element<'_, Message> {
     // The overlay window draws Draky; the snapshot sheet window draws the
     // contact sheet; the snapshot GIF window draws one animation frame; every
     // other window draws the shell.
-    if state.overlay.window_id == Some(window) {
+    if state.overlay.borrow().window_id == Some(window) {
         crate::overlay::view::view(state)
     } else if state
         .snapshot
@@ -123,6 +129,13 @@ fn view(state: &App, window: window::Id) -> Element<'_, Message> {
         == Some(window)
     {
         crate::snapshot::anim_view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.flicker.as_ref().and_then(|f| f.window))
+        == Some(window)
+    {
+        crate::snapshot_flicker::view(state)
     } else {
         shell::view(state, state.tokens())
     }
@@ -132,7 +145,7 @@ fn view(state: &App, window: window::Id) -> Element<'_, Message> {
 /// becomes the palette primary. The overlay window is transparent so the
 /// desktop shows through behind Draky.
 fn theme(state: &App, window: window::Id) -> Option<Theme> {
-    if state.overlay.window_id == Some(window) {
+    if state.overlay.borrow().window_id == Some(window) {
         return Some(overlay_theme());
     }
     Some(state.tokens().iced_theme())

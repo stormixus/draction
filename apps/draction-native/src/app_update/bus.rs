@@ -31,11 +31,15 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // The overlay reacts to the bus while its window is open. A
             // `RUN_FAILED` arrives as `Message::RunFailed` (it carries the
             // reason), so it is not handled here.
-            if state.overlay.window_id.is_some()
-                && event_type == "EVENT_INGESTED"
-                && state.overlay.flow.phase() == Phase::Idle
-            {
-                state.overlay.watched_ingest();
+            let (overlay_open, flow_idle) = {
+                let overlay = state.overlay.borrow();
+                (
+                    overlay.window_id.is_some(),
+                    overlay.flow.phase() == Phase::Idle,
+                )
+            };
+            if overlay_open && event_type == "EVENT_INGESTED" && flow_idle {
+                state.overlay.borrow_mut().watched_ingest();
             }
             Some(task)
         }
@@ -51,9 +55,9 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
                 .as_ref()
                 .map(|s| s.toast_on_failure)
                 .unwrap_or(true);
-            if state.overlay.window_id.is_some() {
+            if state.overlay.borrow().window_id.is_some() {
                 let (personality, locale) = overlay::overlay_voice(state);
-                state.overlay.run_failed(personality, locale, toast_on_failure);
+                state.overlay.borrow_mut().run_failed(personality, locale, toast_on_failure);
             }
             if toast_on_failure
                 && safety_reason::is_safety_code(code.as_deref())
@@ -86,7 +90,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             {
                 state.pending_confirmations.push(confirmation.clone());
             }
-            state.overlay.set_waiting_confirmation(true);
+            state.overlay.borrow_mut().set_waiting_confirmation(true);
             Some(window::show_main_window(state))
         }
 
@@ -98,7 +102,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
                 .pending_confirmations
                 .retain(|confirmation| confirmation.id != *id);
             if state.pending_confirmations.is_empty() {
-                state.overlay.set_waiting_confirmation(false);
+                state.overlay.borrow_mut().set_waiting_confirmation(false);
             }
             Some(iced::Task::none())
         }
@@ -138,8 +142,8 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
 
 /// Any bus message counts as activity for the overlay's sleep timer.
 fn mark_activity(state: &mut App) {
-    if state.overlay.window_id.is_some() {
-        state.overlay.mark_activity();
+    if state.overlay.borrow().window_id.is_some() {
+        state.overlay.borrow_mut().mark_activity();
     }
 }
 
@@ -151,7 +155,7 @@ pub(super) fn answer_confirmation(state: &mut App, id: &str, approved: bool) {
         .pending_confirmations
         .retain(|confirmation| confirmation.id != id);
     if state.pending_confirmations.is_empty() {
-        state.overlay.set_waiting_confirmation(false);
+        state.overlay.borrow_mut().set_waiting_confirmation(false);
     }
     if let Some(runtime) = state.runtime.clone() {
         runtime.resolve_confirmation(id, approved);
@@ -165,6 +169,7 @@ pub(super) fn load_pending_confirmations(state: &mut App) {
         state.pending_confirmations = runtime.pending_confirmations();
         state
             .overlay
+            .borrow_mut()
             .set_waiting_confirmation(!state.pending_confirmations.is_empty());
     }
 }

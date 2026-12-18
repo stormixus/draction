@@ -19,6 +19,7 @@ pub mod poses;
 pub mod position;
 pub mod preview;
 pub mod sprite;
+pub mod sprite_widget;
 pub mod view;
 
 // The `Overlay` methods, grouped: the drop-behavior glue and the window-drag
@@ -70,12 +71,12 @@ pub const SLEEP_AFTER: Duration = Duration::from_secs(300);
 pub const SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 /// The overlay animation tick intervals, per the CPU budget: 60 fps while an
-/// active state runs, 12.5 fps for idle breathing, 4 fps in sleep. The tick
-/// subscription is keyed by the interval, so a change restarts the stream at
-/// the new rate.
+/// active state runs, 30 fps for idle breathing, 15 fps in sleep. The sprite
+/// widget requests its next redraw at this rate on its own window, so the idle
+/// tick never rebuilds the main window.
 pub const TICK_ACTIVE: Duration = Duration::from_millis(16);
-pub const TICK_IDLE: Duration = Duration::from_millis(80);
-pub const TICK_SLEEP: Duration = Duration::from_millis(250);
+pub const TICK_IDLE: Duration = Duration::from_millis(33);
+pub const TICK_SLEEP: Duration = Duration::from_millis(66);
 
 /// The ingest progress shown while Draky eats: the percent done. Only large
 /// files report progress (the core's threshold), so this is `None` for small

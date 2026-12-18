@@ -37,6 +37,8 @@ pub enum Only {
     Panes,
     /// The contact sheet, the overlay window and the GIFs.
     Overlay,
+    /// The flicker check: every frame in a dedicated window.
+    Flicker,
 }
 
 /// The `DRACTION_SNAPSHOT_ONLY` value, if it names a known part.
@@ -44,6 +46,7 @@ pub fn only_from_env() -> Option<Only> {
     match std::env::var("DRACTION_SNAPSHOT_ONLY").ok().as_deref() {
         Some("panes") => Some(Only::Panes),
         Some("overlay") => Some(Only::Overlay),
+        Some("flicker") => Some(Only::Flicker),
         _ => None,
     }
 }
@@ -87,6 +90,8 @@ pub struct Run {
     pub anim_frame: usize,
     /// The RGBA frames collected for the current GIF state.
     pub anim_frames: Vec<u8>,
+    /// The flicker run, when `DRACTION_SNAPSHOT_ONLY=flicker`.
+    pub flicker: Option<crate::snapshot_flicker::Run>,
 }
 
 /// The snapshot directory from `DRACTION_SNAPSHOT_DIR`, if set and non-empty.
@@ -123,7 +128,7 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
     } else {
         Stage::Panes { index: 0 }
     };
-    let first = (only != Some(Only::Overlay)).then(|| shots[0]);
+    let first = (only != Some(Only::Overlay) && only != Some(Only::Flicker)).then(|| shots[0]);
     state.snapshot = Some(Run {
         dir,
         only,
@@ -135,7 +140,11 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
         anim_state: 0,
         anim_frame: 0,
         anim_frames: Vec::new(),
+        flicker: None,
     });
+    if only == Some(Only::Flicker) {
+        return crate::snapshot_flicker::start(state);
+    }
     if let Some(shot) = first {
         apply(state, &shot);
     }
@@ -284,7 +293,7 @@ fn target(state: &App) -> Option<iced::window::Id> {
     match run.stage {
         Stage::Panes { .. } => state.window_id,
         Stage::Sheet => run.sheet_window,
-        Stage::Overlay => state.overlay.window_id,
+        Stage::Overlay => state.overlay.borrow().window_id,
         Stage::Anim => run.anim_window,
     }
 }

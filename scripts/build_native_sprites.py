@@ -20,7 +20,12 @@ Per cell, in the order the step 4 spec lists them:
      piece of them that is attached to the character; separate white props that
      do not touch the character (burp bubble, smoke) survive,
   4. align the feet baseline (lowest opaque row of the largest component) to
-     the deepest cell so the character does not jitter between frames.
+     the deepest cell so the character does not jitter between frames,
+  5. decontaminate the edge: recolour (never delete) the semi-transparent and
+     near-white/grey outline pixels with the nearest clean interior colour,
+     zero alpha <= 8, and bleed the nearest visible colour into the
+     transparent ring so bilinear filtering does not read the white
+     background and draw a light line.
 
 It also writes a contact sheet of all 64 results on a mid-grey background to
 `target/draky-contact.png` and verifies the outputs with a script (size,
@@ -254,11 +259,16 @@ def remove_magenta_fringe(cell: np.ndarray) -> np.ndarray:
     return cell
 
 
-def clean_cell(cell: np.ndarray) -> np.ndarray:
+def clean_cell(cell: np.ndarray) -> tuple[np.ndarray, int, int]:
+    """Clean one cell; returns (cell, near-white edge count before, after)."""
     cell = drop_small_components(cell.copy())
     cell = drop_border_fragments(cell)
     cell = remove_magenta_fringe(cell)
-    return remove_white_fringe(cell)
+    cell = remove_white_fringe(cell)
+    before = near_white_edge_count(cell)
+    cell = decontaminate(cell)
+    after = near_white_edge_count(cell)
+    return cell, before, after
 
 
 def baseline_of(cell: np.ndarray) -> int:
@@ -301,7 +311,17 @@ def build() -> None:
         for col in range(GRID):
             box = (col * CELL, row * CELL, (col + 1) * CELL, (row + 1) * CELL)
             cells.append(np.asarray(sheet.crop(box)))
-    cleaned = [clean_cell(cell) for cell in cells]
+    cleaned = []
+    edge_before = edge_after = 0
+    for cell in cells:
+        cell, before, after = clean_cell(cell)
+        cleaned.append(cell)
+        edge_before += before
+        edge_after += after
+    print(
+        f"near-white edge pixels (dark band, props excluded): "
+        f"before decontamination {edge_before}, after {edge_after}"
+    )
     baselines = [baseline_of(cell) for cell in cleaned]
     target = max(baselines)
     print(f"feet baseline range before alignment: {min(baselines)}..{target}, target {target}")
@@ -344,6 +364,112 @@ def prop_mask(pixels: np.ndarray) -> np.ndarray:
         if len(comp) >= WHITE_PROP_MAX:
             out |= component_mask(near_white, [comp])
     return out
+
+
+def near_white_edge_count(pixels: np.ndarray) -> int:
+    """Near-white pixels on a dark background in the character's edge band.
+
+    The same metric `verify` checks per cell; the build reports it before and
+    after the decontamination so the edge cleanup is measurable.
+    """
+    alpha = pixels[..., 3]
+    char = component_mask(alpha > 0, [max(label_components(alpha > 0), key=len)])
+    band = dilate(char, WHITE_BAND) & ~erode(char, WHITE_BAND)
+    return int((near_white_on_dark(pixels) & band & ~prop_mask(pixels)).sum())
+
+
+# The eight neighbour offsets used by the ring dilation below.
+NEIGHBOURS = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+
+
+def shift(arr: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """`arr` shifted by (dy, dx); the vacated border rows/columns are zero."""
+    out = np.zeros_like(arr)
+    height, width = arr.shape[:2]
+    src_y = slice(max(0, -dy), height - max(0, dy))
+    dst_y = slice(max(0, dy), height - max(0, -dy))
+    src_x = slice(max(0, -dx), width - max(0, dx))
+    dst_x = slice(max(0, dx), width - max(0, -dx))
+    out[dst_y, dst_x] = arr[src_y, src_x]
+    return out
+
+
+def nearest_colour(target: np.ndarray, source: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+    """The RGB of the nearest `source` pixel for every `target` pixel.
+
+    A ring dilation: each round grows the source frontier by one pixel, so the
+    first round that reaches a target pixel is its nearest source, and the
+    colour carried along is the source's. Rounds are capped; a target still
+    uncoloured after the cap keeps its own RGB.
+    """
+    colour = rgb.astype(np.float32).copy()
+    assigned = source.copy()
+    pending = target & ~source
+    for _ in range(12):
+        if not pending.any():
+            break
+        settled = np.zeros_like(pending)
+        for dy, dx in NEIGHBOURS:
+            take = pending & shift(assigned, dy, dx) & ~settled
+            if not take.any():
+                continue
+            colour[take] = shift(colour, dy, dx)[take]
+            settled |= take
+        pending &= ~settled
+        assigned |= settled
+    return colour
+
+
+def decontaminate(cell: np.ndarray) -> np.ndarray:
+    """Recolour the contaminated edge; delete no further pixels.
+
+    The sheet's transparent pixels carry a white RGB and the silhouette's
+    semi-transparent pixels carry a blended background colour; bilinear
+    filtering samples both and draws a light line around the sprite. Every
+    pixel with alpha < 250, and every near-white or grey opaque pixel within
+    3 px of the transparent area that hugs the outline (props and the
+    character's own white parts are not in that band), takes the RGB of the
+    nearest clean interior pixel (alpha >= 250, not itself an edge) and keeps
+    its alpha — this also smooths the one-pixel leftovers such as the light
+    arc between neck and wing and the specks along the tail ridge. Alpha
+    <= 8 is faint noise and becomes 0; the RGB of fully transparent pixels
+    within 4 px of a visible pixel is then filled with the nearest visible
+    colour so filtering never reads the white background.
+    """
+    cell = cell.copy()
+    alpha = cell[..., 3].astype(np.int32)
+    visible = alpha > 0
+    transparent = alpha == 0
+    red, green, blue = (cell[..., i].astype(np.int32) for i in range(3))
+    near_white = (red > 200) & (green > 200) & (blue > 200) & visible
+    grey = (
+        (abs(red - green) < 25)
+        & (abs(green - blue) < 25)
+        & (abs(red - blue) < 25)
+        & visible
+        & (red > 100)
+    )
+    edge_band = dilate(transparent, 3) & ~transparent
+    props = prop_mask(cell)
+    opaque_edge = (near_white | grey) & edge_band & (alpha >= 250) & ~props
+    # Props (smoke, bubble, file paper, whale) are never targets: recolouring
+    # their translucent fringe would shrink the near-white component below the
+    # prop threshold and expose it to the edge check.
+    target = ((visible & (alpha < 250)) | opaque_edge) & ~props
+    # The colour source is the character's coloured body: the white parts
+    # (sclera, teeth, file paper) and the props must not bleed their colour
+    # into the edge, which is what turned the fringe near-white.
+    interior = (alpha >= 250) & ~target & ~props & ~near_white & ~grey
+    colour = nearest_colour(target, interior, cell[..., :3])
+    cell[..., :3] = np.where(target[..., None], colour.astype(np.uint8), cell[..., :3])
+
+    cell[cell[..., 3].astype(np.int32) <= 8, 3] = 0
+
+    visible = cell[..., 3] > 0
+    ring = dilate(visible, 4) & ~visible
+    colour = nearest_colour(ring, visible, cell[..., :3])
+    cell[..., :3] = np.where(ring[..., None], colour.astype(np.uint8), cell[..., :3])
+    return cell
 
 
 def verify() -> int:

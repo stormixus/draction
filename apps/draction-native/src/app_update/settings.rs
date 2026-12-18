@@ -37,7 +37,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             state.settings = Some(loaded.clone());
             state.refresh_tokens();
             state.draky_preview.set_config(draky_config(&loaded));
-            state.overlay.set_config(draky_config(&loaded));
+            state.overlay.borrow_mut().set_config(draky_config(&loaded));
             // Undo limits and the log level take effect at boot, not only
             // after the first save.
             if let Some(runtime) = state.runtime.as_ref() {
@@ -61,10 +61,15 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // Snapshot mode takes over once the settings are in memory: the
             // first shot is applied and the capture sequence starts. After the
             // pane shots it renders the Draky contact sheet and screenshots
-            // the overlay window.
+            // the overlay window. The flicker check needs no output directory.
+            let flicker_only =
+                crate::snapshot::only_from_env() == Some(crate::snapshot::Only::Flicker);
             if let Some(dir) = snapshot_dir {
                 tracing::info!(dir = %dir.display(), "snapshot mode starting");
                 tasks.push(crate::snapshot::start(state, dir));
+                return Some(iced::Task::batch(tasks));
+            } else if flicker_only {
+                tasks.push(crate::snapshot::start(state, std::path::PathBuf::new()));
                 return Some(iced::Task::batch(tasks));
             }
 
@@ -144,7 +149,7 @@ pub(super) fn setting_changed(state: &mut App, field: SettingsField) -> iced::Ta
     // The Draky flags feed the preview and the overlay engines.
     if let Some(settings) = &state.settings {
         state.draky_preview.set_config(draky_config(settings));
-        state.overlay.set_config(draky_config(settings));
+        state.overlay.borrow_mut().set_config(draky_config(settings));
     }
 
     // The tray and app menu labels follow the language; the Draky label and

@@ -372,8 +372,17 @@ pub enum Message {
     OverlayWindowClosed,
     /// The overlay window moved to a new position.
     OverlayMoved(iced::Point),
-    /// The overlay animation tick; also runs the sleep-timer check.
-    OverlayTick,
+    /// The flicker window finished opening.
+    SnapshotFlickerOpened,
+    /// The flicker settle elapsed: capture the flicker window.
+    SnapshotFlickerCapture,
+    /// A flicker capture arrived.
+    SnapshotFlickerShot(iced::window::Screenshot),
+    /// The overlay's sprite widget saw a view-affecting behavior transition
+    /// (the outcome toast appearing or expiring, the drop phase changing) and
+    /// needs the view rebuilt. The animation itself is widget-driven and does
+    /// not publish this.
+    OverlayViewRefresh,
     /// The overlay window stopped moving: persist its position and snap.
     OverlaySettleCheck,
     /// One step of the corner-snap animation.

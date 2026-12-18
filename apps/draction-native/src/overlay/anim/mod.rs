@@ -29,8 +29,9 @@ use states::{
 
 /// Fixed integration substep, 1/120 s, per the spec.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
-/// A tick's `dt` is clamped to 100 ms. It must stay above the idle tick
-/// interval, or idle breathing would run slower than real time.
+/// A tick's `dt` is clamped to 100 ms. It must stay above every tick interval
+/// (idle 33 ms, sleep 66 ms, active 16 ms), or the animation would run slower
+/// than real time.
 pub const DT_CLAMP: f32 = 0.100;
 /// The minimum visible eating duration, 900 ms, per the spec.
 pub const EATING_MIN: Duration = Duration::from_millis(900);

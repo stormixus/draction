@@ -30,6 +30,10 @@ tokio.workspace = true
 # sprite frames; `tokio` runs the runtime bootstrap and ingest tasks on the
 # iced executor.
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "image"] }
+# The custom sprite-pinning widget implements iced's `Widget` trait, whose
+# supporting types (Tree, Tag, Layout, the image `Renderer` trait) iced does
+# not re-export; iced_core is the same crate version iced links.
+iced_core = "0.14"
 # The snapshot GIF stage encodes the animation reviews with its gif encoder.
 image = "0.25"
 # Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.

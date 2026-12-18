@@ -213,8 +213,8 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
         Message::IngestProgress(generation, percent) => {
             // Only the current drop's progress is shown; a stale channel's
             // tail is ignored.
-            if *generation == state.overlay.flow.generation() {
-                state.overlay.ingest_progress(*percent);
+            if *generation == state.overlay.borrow().flow.generation() {
+                state.overlay.borrow_mut().ingest_progress(*percent);
             }
             Some(iced::Task::none())
         }

@@ -110,6 +110,22 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::SnapshotSheetOpened => crate::snapshot::sheet_opened(),
         Message::SnapshotAnimOpened => crate::snapshot::anim_opened(),
         Message::SnapshotGifEncoded(result) => crate::snapshot::gif_encoded(state, result),
+        Message::SnapshotFlickerOpened => crate::snapshot_flicker::opened(state),
+        Message::SnapshotFlickerCapture => {
+            let window = state
+                .snapshot
+                .as_ref()
+                .and_then(|run| run.flicker.as_ref())
+                .and_then(|flicker| flicker.window);
+            match window {
+                Some(id) => iced::window::screenshot(id).map(Message::SnapshotFlickerShot),
+                None => iced::Task::none(),
+            }
+        }
+        Message::SnapshotFlickerShot(screenshot) => {
+            crate::snapshot_flicker::shot(state, &screenshot)
+        }
+
 
         // Every other variant is handled by a domain module above; listing
         // them here keeps the match exhaustive, so a new variant cannot slip
@@ -132,7 +148,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::OverlayWindowOpened
         | Message::OverlayWindowClosed
         | Message::OverlayMoved(_)
-        | Message::OverlayTick
+        | Message::OverlayViewRefresh
         | Message::OverlaySettleCheck
         | Message::OverlaySnapStep
         | Message::OverlayMonitorSize(_)

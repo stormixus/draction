@@ -42,7 +42,21 @@ pub fn view(state: &App) -> El<'_> {
         .settings
         .as_ref()
         .is_some_and(|s| s.reduce_motion);
-    let pose = state.overlay.display_pose(reduce_motion);
+    // Snapshot the overlay's animated state once. The layers below own their
+    // data, so the returned tree never borrows the RefCell.
+    let (pose, dragging, anim_state, state_elapsed, eating, progress, toast, bubble) = {
+        let overlay = state.overlay.borrow();
+        (
+            overlay.display_pose(reduce_motion),
+            overlay.dragging,
+            overlay.state(),
+            overlay.state_elapsed(),
+            overlay.flow.phase() == Phase::Eating,
+            overlay.progress.as_ref().map(|p| p.percent),
+            overlay.toast.clone(),
+            overlay.bubble.clone(),
+        )
+    };
     let scale = draky_scale(state.settings.as_ref());
     let window = BASE_SIZE * scale;
     let tokens = state.tokens();
@@ -50,24 +64,26 @@ pub fn view(state: &App) -> El<'_> {
     // The state glow: a soft radial behind the feet, tinted by the state and
     // scaled by the engine's glow channel (0.35 alpha at full intensity). It
     // goes under the sprite; the "z Z" float and the behavior layers go over.
-    let mut layers: Vec<El<'_>> = Vec::new();
+    let mut layers: Vec<El<'static>> = Vec::new();
     if pose.glow >= 0.01 {
-        layers.push(glow_layer(
-            pose.glow,
-            glow_color(state.overlay.state(), tokens),
-            window,
-        ));
+        layers.push(glow_layer(pose.glow, glow_color(anim_state, tokens), window));
     }
 
     // The sprite is the drag surface: a left press drags the window. The
     // cursor follows the React sprite: "grab" normally, "grabbing" while a
     // drag is in progress.
-    let sprite_interaction = if state.overlay.dragging {
+    let sprite_interaction = if dragging {
         iced::mouse::Interaction::Grabbing
     } else {
         iced::mouse::Interaction::Grab
     };
-    let sprite = overlay_sprite(&pose, SPRITE_BASE * scale, window);
+    let sprite: El<'static> = crate::overlay::sprite_widget::SpriteWidget::new(
+        &state.overlay,
+        SPRITE_BASE * scale,
+        window,
+        reduce_motion,
+    )
+    .into();
     layers.push(
         mouse_area(sprite)
             .interaction(sprite_interaction)
@@ -76,17 +92,17 @@ pub fn view(state: &App) -> El<'_> {
     );
 
     // The sleep "z Z" float: rises 18 px and fades over 2.4 s, repeating.
-    if !reduce_motion && state.overlay.state() == anim::State::Sleep {
+    if !reduce_motion && anim_state == anim::State::Sleep {
         let period = SLEEP_FLOAT_PERIOD.as_secs_f32();
-        let phase = (state.overlay.state_elapsed().as_secs_f32() % period) / period;
+        let phase = (state_elapsed.as_secs_f32() % period) / period;
         layers.push(sleep_float_layer(phase, window));
     }
 
     // While eating: the progress ring, the percent and the reaction bubble.
-    if state.overlay.flow.phase() == Phase::Eating {
+    if eating {
         layers.push(
             canvas(ProgressRing {
-                percent: state.overlay.progress.as_ref().map(|p| p.percent),
+                percent: progress,
                 track: tokens.palette.border_strong,
                 accent: tokens.accent,
                 width: 3.0,
@@ -96,13 +112,13 @@ pub fn view(state: &App) -> El<'_> {
             .height(window)
             .into(),
         );
-        if let Some(top) = eating_text(state, tokens, window) {
+        if let Some(top) = eating_text(&bubble, &progress, tokens, window) {
             layers.push(top);
         }
     }
 
     // The outcome toast, below the character.
-    if let Some(toast) = &state.overlay.toast {
+    if let Some(toast) = &toast {
         layers.push(toast_layer(toast, window, tokens, state, reduce_motion));
     }
 
@@ -111,10 +127,15 @@ pub fn view(state: &App) -> El<'_> {
 
 /// The reaction bubble and percent, stacked at the top while eating. `None`
 /// when there is nothing to show (silent personality and no progress yet).
-fn eating_text<'a>(state: &App, tokens: &'a Tokens, window: f32) -> Option<El<'a>> {
+fn eating_text(
+    bubble: &Option<String>,
+    progress: &Option<f64>,
+    tokens: &Tokens,
+    window: f32,
+) -> Option<El<'static>> {
     let mut top = column![].spacing(2);
     let mut any = false;
-    if let Some(bubble) = &state.overlay.bubble {
+    if let Some(bubble) = bubble {
         top = top.push(
             text(bubble.clone())
                 .size(type_scale::SM)
@@ -122,9 +143,9 @@ fn eating_text<'a>(state: &App, tokens: &'a Tokens, window: f32) -> Option<El<'a
         );
         any = true;
     }
-    if let Some(progress) = &state.overlay.progress {
+    if let Some(progress) = progress {
         top = top.push(
-            text(format!("{}%", progress.percent.round() as i64))
+            text(format!("{}%", progress.round() as i64))
                 .size(type_scale::SM)
                 .color(tokens.accent),
         );
@@ -142,13 +163,13 @@ fn eating_text<'a>(state: &App, tokens: &'a Tokens, window: f32) -> Option<El<'a
 
 /// The outcome toast: a rounded bubble at the bottom that fades in and rises
 /// over [`TOAST_ENTRANCE`], with an "Open Draction" link on errors.
-fn toast_layer<'a>(
-    toast: &'a OverlayToast,
+fn toast_layer(
+    toast: &OverlayToast,
     window: f32,
     tokens: &Tokens,
     state: &App,
     reduce_motion: bool,
-) -> El<'a> {
+) -> El<'static> {
     // The entrance: opacity 0→1 and an 8 px rise over 180 ms. With reduced
     // motion the toast simply appears at its resting place. iced containers
     // have no opacity, so the fade is baked into the colours' alpha.
@@ -245,19 +266,16 @@ fn overlay_sprite(pose: &Pose, base: f32, window: f32) -> El<'static> {
         .rotation(rotation)
         .into();
 
-    // Horizontal offset: asymmetric padding shifts the centred sprite by dx.
-    let sprite = if pose.dx.abs() >= 0.5 {
-        container(sprite)
-            .padding(Padding {
-                left: pose.dx.max(0.0) * 2.0,
-                right: (-pose.dx).max(0.0) * 2.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
-            .into()
-    } else {
-        sprite
-    };
+    // Horizontal offset: asymmetric padding shifts the centred sprite by dx,
+    // at full precision (a half-pixel threshold made it jump).
+    let sprite: El<'static> = container(sprite)
+        .padding(Padding {
+            left: pose.dx.max(0.0) * 2.0,
+            right: (-pose.dx).max(0.0) * 2.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .into();
 
     // The rotated bounding box is what the column lays out; the sprite rests at
     // the bottom, shifted by dy.
@@ -354,20 +372,20 @@ mod tests {
         let _: El = view(&state);
 
         // Eating: a reaction bubble and a progress percent.
-        let mut state = App::default();
-        state.overlay.drop_started(
+        let state = App::default();
+        state.overlay.borrow_mut().drop_started(
             Path::new("/tmp/report.pdf"),
             false,
             Personality::Friendly,
             Locale::En,
         );
-        state.overlay.ingest_progress(42.0);
+        state.overlay.borrow_mut().ingest_progress(42.0);
         let _: El = view(&state);
 
         // A success toast and an error toast with the "Open Draction" link.
         for (success, error_link) in [(true, false), (false, true)] {
-            let mut state = App::default();
-            state.overlay.toast = Some(OverlayToast {
+            let state = App::default();
+            state.overlay.borrow_mut().toast = Some(OverlayToast {
                 text: "Yum!".to_string(),
                 success,
                 error_link,
