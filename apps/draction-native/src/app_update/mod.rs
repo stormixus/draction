@@ -155,6 +155,8 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::DrakyPositionReset
         | Message::DrakyWave
         | Message::DrakyPreviewTick
+        | Message::AnimationStyleChanged(_)
+        | Message::DrakyReloadLottie
         | Message::OverlayPressed
         | Message::OverlayOpenMain
         | Message::OverlayFilesHovered

@@ -34,6 +34,10 @@ pub struct UiState {
     /// ever moved. `None` means "never placed", so the app picks a default.
     #[serde(default)]
     pub overlay_position: Option<[f32; 2]>,
+    /// The Draky "Animation style" (step 8-3). Stored in the native app's own
+    /// file so old `settings.json` files and the Tauri app keep working.
+    #[serde(default)]
+    pub animation_style: crate::overlay::lottie::AnimationStyle,
 }
 
 /// Load the UI state from `<base_dir>/ui_state.json`.
@@ -165,9 +169,28 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp directory");
         let state = UiState {
             overlay_position: Some([120.0, 80.0]),
+            ..Default::default()
         };
         save(dir.path(), &state).expect("the save succeeds");
         assert_eq!(load(dir.path()), state);
+    }
+
+    /// A `ui_state.json` written before step 8-3 has no `animation_style`
+    /// field; it must still parse, defaulting the style.
+    #[test]
+    fn an_old_ui_state_without_animation_style_parses() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        std::fs::write(
+            dir.path().join(UI_STATE_FILE),
+            r#"{"overlay_position":[10.0,20.0]}"#,
+        )
+        .unwrap();
+        let state = load(dir.path());
+        assert_eq!(state.overlay_position, Some([10.0, 20.0]));
+        assert_eq!(
+            state.animation_style,
+            crate::overlay::lottie::AnimationStyle::default()
+        );
     }
 
     #[test]

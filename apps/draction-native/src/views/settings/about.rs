@@ -28,21 +28,24 @@ const SPRITE_BOX: f32 = 110.0;
 const SPRITE_SIZE: f32 = 96.0;
 
 /// The display state of the About pane.
-pub struct AboutView {
+pub struct AboutView<'a> {
     /// Locale for labels.
     pub locale: Locale,
     /// The animated preview pose for the hero card.
     pub pose: Pose,
+    /// The rendered Lottie frame for the hero card, when the Smooth style is
+    /// active and a valid Lottie loaded (step 8-3).
+    pub lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
 }
 
 /// Render the About pane.
-pub fn view<'a>(tokens: &'a Tokens, state: AboutView) -> El<'a> {
+pub fn view<'a>(tokens: &'a Tokens, state: AboutView<'a>) -> El<'a> {
     let locale = state.locale;
 
     // The margin below the hero card, the same gap the Draky pane's hero
     // leaves before its first section; without it the System heading sits
     // against the card.
-    let hero = container(hero(tokens, locale, state.pose))
+    let hero = container(hero(tokens, locale, state.pose, state.lottie_frame))
         .width(Fill)
         .padding(iced::Padding {
             top: 0.0,
@@ -63,10 +66,19 @@ pub fn view<'a>(tokens: &'a Tokens, state: AboutView) -> El<'a> {
 
 /// The hero card: animated sprite frame, version heading, description and
 /// buttons. `mb-4 flex items-center gap-[18px] rounded-xl border border-border bg-surface p-5`.
-fn hero<'a>(tokens: &'a Tokens, locale: Locale, pose: Pose) -> El<'a> {
+fn hero<'a>(
+    tokens: &'a Tokens,
+    locale: Locale,
+    pose: Pose,
+    lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
+) -> El<'a> {
     // The animated sprite replaces the static mark; the frame keeps its tinted
-    // box and centers the sprite.
-    let frame = draction_sprite::hero_frame(tokens, &pose, SPRITE_SIZE, SPRITE_BOX);
+    // box and centers the sprite. With a Lottie frame (step 8-3) the hero shows
+    // that frame instead.
+    let frame = match lottie_frame {
+        Some(f) => draction_sprite::lottie_hero_frame(tokens, f, SPRITE_SIZE, SPRITE_BOX),
+        None => draction_sprite::hero_frame(tokens, &pose, SPRITE_SIZE, SPRITE_BOX),
+    };
 
     let heading = row![
         text("Draction")

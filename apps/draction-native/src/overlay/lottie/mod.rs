@@ -13,6 +13,7 @@
 //! ThorVG for its `ABGR8888S` colorspace, which is straight alpha, and converts
 //! the renderer's `0xAABBGGRR` words to RGBA bytes (see `dotlottie.rs`).
 
+pub mod anim;
 pub mod dotlottie;
 
 /// The shared test animation (used by the unit tests and the flicker check).
@@ -22,6 +23,105 @@ pub(crate) mod testdata;
 mod tests;
 
 pub mod widget;
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+/// The built-in placeholder Draky Lottie (step 8-3), embedded so the app works
+/// without the asset file on disk.
+pub const BUILTIN_LOTTIE: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+
+/// The override file names in the base dir. A designer can drop either in to
+/// test a new animation without compiling; it replaces the built-in one.
+pub const OVERRIDE_JSON: &str = "draky.json";
+pub const OVERRIDE_LOTTIE: &str = "draky.lottie";
+
+/// The markers a Draky Lottie must carry, or the app falls back to sprites.
+pub const REQUIRED_MARKERS: [&str; 8] = [
+    "idle",
+    "hover",
+    "open_mouth",
+    "eat",
+    "burp_success",
+    "fail_shake",
+    "sleep",
+    "wake",
+];
+
+/// Where the Lottie bytes came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LottieSource {
+    /// The embedded [`BUILTIN_LOTTIE`].
+    Builtin,
+    /// `<base_dir>/draky.json`.
+    OverrideJson,
+    /// `<base_dir>/draky.lottie`.
+    OverrideLottie,
+}
+
+/// The Draky "Animation style" setting (step 8-3). Stored in the native app's
+/// own `ui_state.json`, never in the shared `settings.json`, so old settings
+/// files and the Tauri app keep working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnimationStyle {
+    /// Smooth: the Lottie player (falls back to sprites when it cannot load).
+    #[default]
+    Smooth,
+    /// Classic: the PNG sprite frames.
+    Classic,
+}
+
+/// Why a Lottie load was rejected and the app fell back to sprites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LottieRejection {
+    /// The bytes did not load (empty, too large, invalid, runtime error).
+    Invalid(LottieError),
+    /// A required marker is missing.
+    MissingMarker(String),
+}
+
+impl std::fmt::Display for LottieRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LottieRejection::Invalid(e) => write!(f, "{e}"),
+            LottieRejection::MissingMarker(name) => {
+                write!(f, "the Lottie is missing the required marker '{name}'")
+            }
+        }
+    }
+}
+
+/// Resolve the Lottie bytes: an override file in `base_dir` wins over the
+/// built-in one. `draky.json` is checked before `draky.lottie`.
+pub fn resolve_lottie_bytes(base_dir: &Path) -> (Vec<u8>, LottieSource) {
+    let json = base_dir.join(OVERRIDE_JSON);
+    if json.is_file() && let Ok(bytes) = std::fs::read(&json) {
+        return (bytes, LottieSource::OverrideJson);
+    }
+    let lottie = base_dir.join(OVERRIDE_LOTTIE);
+    if lottie.is_file() && let Ok(bytes) = std::fs::read(&lottie) {
+        return (bytes, LottieSource::OverrideLottie);
+    }
+    (BUILTIN_LOTTIE.to_vec(), LottieSource::Builtin)
+}
+
+/// Load `bytes` into `player` and check the required markers. Returns the
+/// rejection reason when the Lottie cannot be used.
+pub fn load_and_validate(
+    player: &mut dotlottie::DotLottiePlayer,
+    bytes: &[u8],
+) -> Result<(), LottieRejection> {
+    player.load(bytes).map_err(LottieRejection::Invalid)?;
+    let present: Vec<&str> = player.markers().iter().map(|m| m.name.as_str()).collect();
+    for required in REQUIRED_MARKERS {
+        if !present.contains(&required) {
+            return Err(LottieRejection::MissingMarker(required.to_string()));
+        }
+    }
+    Ok(())
+}
 
 /// The largest Lottie file the player accepts, in bytes.
 ///
@@ -96,6 +196,10 @@ pub trait DrakyPlayer {
 
     /// The animation's duration in seconds; `0.0` when nothing is loaded.
     fn duration(&self) -> f32;
+
+    /// The animation's frame rate (frames per second); `0.0` when nothing is
+    /// loaded. Marker frames are converted to seconds with this rate.
+    fn frame_rate(&self) -> f32;
 
     /// Renders the frame at `time` seconds into a `width` x `height` buffer of
     /// straight-alpha RGBA bytes (`width * height * 4` bytes, row-major, RGBA

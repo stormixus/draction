@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 310] = [
+const KO: [(&str, &str); 316] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -209,6 +209,15 @@ const KO: [(&str, &str); 310] = [
     ),
     ("Wave hello", "인사하기"),
     ("Reset position", "위치 초기화"),
+    ("Animation", "애니메이션"),
+    ("Animation style", "애니메이션 스타일"),
+    ("Smooth (Lottie)", "부드럽게 (Lottie)"),
+    ("Classic (sprites)", "클래식 (스프라이트)"),
+    ("Reload", "새로 고침"),
+    (
+        "Smooth plays the Lottie animation; Classic uses the sprite frames. Reload re-reads an override file.",
+        "부드럽게는 Lottie 애니메이션을 재생하고, 클래식은 스프라이트 프레임을 사용합니다. 새로 고침은 오버라이드 파일을 다시 읽습니다.",
+    ),
     ("Presence", "표시"),
     ("Show overlay", "오버레이 표시"),
     (
@@ -877,9 +886,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 85 iced-only additions.
+        // 225 entries in index.ts, plus the 91 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 85);
+        assert_eq!(KO.len(), TS_TABLE.len() + 91);
     }
 
     #[test]

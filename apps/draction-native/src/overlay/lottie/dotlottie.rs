@@ -195,6 +195,10 @@ impl DrakyPlayer for DotLottiePlayer {
         self.duration_s
     }
 
+    fn frame_rate(&self) -> f32 {
+        self.frame_rate
+    }
+
     fn render(&mut self, time: f32, width: u32, height: u32) -> Result<&[u8], LottieError> {
         if !self.loaded {
             return Err(LottieError::NotLoaded);

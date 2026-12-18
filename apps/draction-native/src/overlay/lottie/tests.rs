@@ -6,9 +6,14 @@
 //! exercises markers, duration, straight alpha, transparency and the broken
 //! input paths.
 
+use super::anim::ClipPlayer;
 use super::dotlottie::DotLottiePlayer;
 use super::testdata::TEST_LOTTIE;
-use super::{DrakyPlayer, LottieError, MAX_FILE_BYTES};
+use super::{
+    BUILTIN_LOTTIE, DrakyPlayer, LottieError, LottieRejection, LottieSource, MAX_FILE_BYTES,
+    load_and_validate, resolve_lottie_bytes,
+};
+use crate::overlay::anim::State;
 
 /// A loaded player rendering at `size`, for the render tests.
 fn loaded(size: u32) -> (DotLottiePlayer, u32) {
@@ -164,4 +169,151 @@ fn markers_and_duration_are_empty_before_load() {
     let player = DotLottiePlayer::new();
     assert!(player.markers().is_empty());
     assert_eq!(player.duration(), 0.0);
+}
+
+/// Render a few state frames to PNGs for a visual check. Gated behind
+/// `DRAKY_PREVIEW_DIR` so it does not run in the normal test suite.
+#[test]
+fn preview_draky_frames_to_png() {
+    let Ok(dir) = std::env::var("DRAKY_PREVIEW_DIR") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("preview dir");
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let mut player = DotLottiePlayer::new();
+    player.load(BYTES).expect("load");
+    let fps = player.frame_rate();
+
+    // (name, time in seconds) covering the states.
+    let frames = [
+        ("idle", 1.0f32),
+        ("hover", 192.0 / fps + 0.5),
+        ("open_mouth", 288.0 / fps + 0.4),
+        ("eat", 336.0 / fps + 0.3),
+        ("burp", 456.0 / fps + 0.6),
+        ("fail", 564.0 / fps + 0.5),
+        ("sleep", 654.0 / fps + 1.0),
+        ("wake", 984.0 / fps + 0.8),
+    ];
+    for (name, time) in frames {
+        let buffer = player.render(time, 512, 512).expect("render");
+        let path = format!("{dir}/{name}.png");
+        let file = std::fs::File::create(&path).expect("create png");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 512, 512);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(buffer).expect("write");
+    }
+    println!("wrote {} preview frames to {dir}", frames.len());
+}
+
+/// The built-in placeholder Draky (step 8-3) must load, expose all eight
+/// markers and render content. This pins the generated asset to the runtime.
+#[test]
+fn builtin_placeholder_draky_loads_and_renders() {
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let mut player = DotLottiePlayer::new();
+    player.load(BYTES).expect("the placeholder Draky Lottie loads");
+
+    let mut names: Vec<&str> = player.markers().iter().map(|m| m.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "burp_success",
+            "eat",
+            "fail_shake",
+            "hover",
+            "idle",
+            "open_mouth",
+            "sleep",
+            "wake",
+        ],
+        "all eight markers must be present"
+    );
+
+    // 1081 frames at 60 fps.
+    assert!(
+        (player.duration() - 1081.0 / 60.0).abs() < 0.05,
+        "duration {}, got {}",
+        1081.0 / 60.0,
+        player.duration()
+    );
+
+    // A frame in the middle of idle renders the dragon (opaque body pixels).
+    let buffer = player.render(1.0, 256, 256).expect("render");
+    assert_eq!(buffer.len(), (256 * 256 * 4) as usize);
+    let opaque = buffer.chunks(4).filter(|p| p[3] > 128).count();
+    assert!(opaque > 5000, "the dragon should cover many pixels, got {opaque}");
+}
+
+/// The ClipPlayer drives every state without panicking and renders a frame;
+/// under `reduce_motion` it renders a still frame per state and never loops.
+#[test]
+fn clip_player_drives_states_and_reduce_motion() {
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    let make = || {
+        let mut p = DotLottiePlayer::new();
+        p.load(BYTES).expect("load");
+        p
+    };
+    let mut cp = ClipPlayer::new(make(), false);
+    for state in [
+        State::Idle,
+        State::Hover,
+        State::Eating,
+        State::Success,
+        State::Fail,
+        State::TooBig,
+        State::Sleep,
+        State::Wave,
+    ] {
+        cp.set_state(state);
+        for _ in 0..30 {
+            cp.tick(1.0 / 60.0);
+        }
+        assert!(cp.render(64, 64).is_ok(), "state {state:?} renders");
+    }
+
+    let mut rm = ClipPlayer::new(make(), true);
+    rm.set_state(State::Sleep);
+    let sleep = rm.render(64, 64).expect("render").to_vec();
+    rm.tick(0.5);
+    let sleep_again = rm.render(64, 64).expect("render").to_vec();
+    assert_eq!(sleep, sleep_again, "reduce_motion does not loop");
+    rm.set_state(State::Idle);
+    let idle = rm.render(64, 64).expect("render").to_vec();
+    assert_ne!(sleep, idle, "reduce_motion still differs per state");
+}
+
+/// `load_and_validate` rejects bytes that do not load and a Lottie that lacks a
+/// required marker; the built-in placeholder passes.
+#[test]
+fn load_and_validate_rejects_bad_lottie() {
+    let mut player = DotLottiePlayer::new();
+    assert!(matches!(
+        load_and_validate(&mut player, b"not json"),
+        Err(LottieRejection::Invalid(_))
+    ));
+    // The test Lottie loads but lacks the eight Draky markers.
+    assert!(matches!(
+        load_and_validate(&mut player, TEST_LOTTIE.as_bytes()),
+        Err(LottieRejection::MissingMarker(_))
+    ));
+    const BYTES: &[u8] = include_bytes!("../../../assets/draky-lottie/draky.json");
+    assert!(load_and_validate(&mut player, BYTES).is_ok());
+}
+
+/// An override file in the base dir wins over the built-in Lottie.
+#[test]
+fn resolve_lottie_bytes_prefers_override() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (bytes, source) = resolve_lottie_bytes(dir.path());
+    assert_eq!(source, LottieSource::Builtin);
+    assert_eq!(bytes, BUILTIN_LOTTIE);
+    std::fs::write(dir.path().join("draky.json"), b"override").expect("write");
+    let (bytes, source) = resolve_lottie_bytes(dir.path());
+    assert_eq!(source, LottieSource::OverrideJson);
+    assert_eq!(bytes, b"override");
 }

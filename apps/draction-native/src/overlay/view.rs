@@ -44,7 +44,7 @@ pub fn view(state: &App) -> El<'_> {
         .is_some_and(|s| s.reduce_motion);
     // Snapshot the overlay's animated state once. The layers below own their
     // data, so the returned tree never borrows the RefCell.
-    let (pose, dragging, anim_state, state_elapsed, eating, progress, toast, bubble) = {
+    let (pose, dragging, anim_state, state_elapsed, eating, progress, toast, bubble, has_lottie) = {
         let overlay = state.overlay.borrow();
         (
             overlay.display_pose(reduce_motion),
@@ -55,6 +55,7 @@ pub fn view(state: &App) -> El<'_> {
             overlay.progress.as_ref().map(|p| p.percent),
             overlay.toast.clone(),
             overlay.bubble.clone(),
+            overlay.has_lottie(),
         )
     };
     let scale = draky_scale(state.settings.as_ref());
@@ -77,13 +78,26 @@ pub fn view(state: &App) -> El<'_> {
     } else {
         iced::mouse::Interaction::Grab
     };
-    let sprite: El<'static> = crate::overlay::sprite_widget::SpriteWidget::new(
-        &state.overlay,
-        SPRITE_BASE * scale,
-        window,
-        reduce_motion,
-    )
-    .into();
+    // Smooth style with a valid Lottie draws the Lottie widget; otherwise the
+    // PNG sprite widget (step 8-3). Under `reduce_motion` the sprite widget's
+    // static key frame is used (a still frame per state, no loop).
+    let sprite: El<'static> = if has_lottie && !reduce_motion {
+        crate::overlay::lottie_widget::LottieWidget::new(
+            &state.overlay,
+            SPRITE_BASE * scale,
+            window,
+            scale,
+        )
+        .into()
+    } else {
+        crate::overlay::sprite_widget::SpriteWidget::new(
+            &state.overlay,
+            SPRITE_BASE * scale,
+            window,
+            reduce_motion,
+        )
+        .into()
+    };
     layers.push(
         mouse_area(sprite)
             .interaction(sprite_interaction)

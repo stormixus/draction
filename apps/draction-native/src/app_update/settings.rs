@@ -24,6 +24,9 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // registers that it can ask (step 7-2).
             runtime.enable_confirmations();
             state.runtime = Some(runtime.clone());
+            // The native app's own UI state (overlay position, animation style)
+            // lives in `<base_dir>/ui_state.json` (step 8-3).
+            state.ui_state = crate::overlay::position::load(&runtime.base_dir);
             let task = state.load_settings();
             Some(iced::Task::batch([task, state.refresh()]))
         }
@@ -38,6 +41,9 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             state.refresh_tokens();
             state.draky_preview.set_config(draky_config(&loaded));
             state.overlay.borrow_mut().set_config(draky_config(&loaded));
+            // Install the Draky Lottie (or fall back to sprites) now that the
+            // runtime and settings are in memory (step 8-3).
+            state.apply_lottie();
             // Undo limits and the log level take effect at boot, not only
             // after the first save.
             if let Some(runtime) = state.runtime.as_ref() {
@@ -103,6 +109,12 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             }
         }
         Message::DrakyPositionReset => Some(draky_position_reset(state)),
+        Message::AnimationStyleChanged(style) => Some(animation_style_changed(state, *style)),
+        Message::DrakyReloadLottie => {
+            // Re-read the Lottie override file and re-apply the backend.
+            state.apply_lottie();
+            Some(iced::Task::none())
+        }
         Message::ScopeDraftChanged(value) => {
             state.scope_draft = value.clone();
             Some(iced::Task::none())
@@ -237,6 +249,23 @@ fn draky_position_reset(state: &mut App) -> iced::Task<Message> {
     state.refresh_tokens();
     state.settings_dirty = true;
     maybe_start_save(state)
+}
+
+/// The Draky pane's "Animation style" option (step 8-3): persist it in the
+/// native app's own `ui_state.json` and re-apply the animation backend.
+fn animation_style_changed(
+    state: &mut App,
+    style: crate::overlay::lottie::AnimationStyle,
+) -> iced::Task<Message> {
+    state.ui_state.animation_style = style;
+    if let Some(runtime) = state.runtime.as_ref()
+        && let Err(error) =
+            crate::overlay::position::save(&runtime.base_dir, &state.ui_state)
+    {
+        tracing::warn!(%error, "ui_state save failed");
+    }
+    state.apply_lottie();
+    iced::Task::none()
 }
 
 /// Append the Safety pane's draft path to `allowed_path_scopes`.

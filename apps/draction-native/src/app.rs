@@ -199,6 +199,13 @@ pub struct App {
     /// and overlapping ingests do not tear each other's subscription down.
     pub overlay_ingest_generation: Option<u64>,
 
+    /// The native app's own UI state (overlay position, Draky animation style),
+    /// from `<base_dir>/ui_state.json` (step 8-3).
+    pub ui_state: crate::overlay::position::UiState,
+    /// Whether the Lottie fallback reason has already been logged, so a broken
+    /// Lottie is reported once instead of on every reload.
+    pub lottie_fallback_logged: bool,
+
     /// The system tray icon and menu, installed once the event loop runs.
     pub tray: Option<crate::tray::Tray>,
 
@@ -248,6 +255,8 @@ impl Default for App {
                 Config::default(),
             ))),
             overlay_ingest_generation: None,
+            ui_state: crate::overlay::position::UiState::default(),
+            lottie_fallback_logged: false,
             tray: None,
             now: Utc::now(),
             tokens_value: Tokens::default(),
@@ -275,6 +284,53 @@ impl App {
             ),
             None => Tokens::default(),
         };
+    }
+
+    /// Resolve, load and validate the Draky Lottie (an override file in the
+    /// base dir wins over the built-in) and install it on the overlay and the
+    /// previews when the Smooth style is active (step 8-3). On any failure the
+    /// sprite path is used and the reason is logged once.
+    pub fn apply_lottie(&mut self) {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let reduce_motion = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.reduce_motion);
+        if self.ui_state.animation_style == crate::overlay::lottie::AnimationStyle::Classic {
+            self.overlay.borrow_mut().set_lottie(None);
+            self.draky_preview.set_lottie(None);
+            return;
+        }
+        let (bytes, source) = crate::overlay::lottie::resolve_lottie_bytes(&runtime.base_dir);
+        let mut player = crate::overlay::lottie::dotlottie::DotLottiePlayer::new();
+        match crate::overlay::lottie::load_and_validate(&mut player, &bytes) {
+            Ok(()) => {
+                tracing::info!(?source, "Draky Lottie loaded");
+                let clip =
+                    crate::overlay::lottie::anim::ClipPlayer::new(player, reduce_motion);
+                // The overlay and the previews each need their own player.
+                self.overlay.borrow_mut().set_lottie(Some(clip));
+                let mut second = crate::overlay::lottie::dotlottie::DotLottiePlayer::new();
+                if crate::overlay::lottie::load_and_validate(&mut second, &bytes).is_ok() {
+                    let clip2 =
+                        crate::overlay::lottie::anim::ClipPlayer::new(second, reduce_motion);
+                    self.draky_preview.set_lottie(Some(clip2));
+                }
+            }
+            Err(rejection) => {
+                if !self.lottie_fallback_logged {
+                    self.lottie_fallback_logged = true;
+                    tracing::warn!(
+                        %rejection,
+                        "Draky Lottie unavailable, falling back to the sprite frames"
+                    );
+                }
+                self.overlay.borrow_mut().set_lottie(None);
+                self.draky_preview.set_lottie(None);
+            }
+        }
     }
     /// Locale for the current settings.
     pub fn locale(&self) -> Locale {

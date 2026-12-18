@@ -14,6 +14,7 @@
 pub mod anim;
 pub mod behavior;
 pub mod lottie;
+pub mod lottie_widget;
 pub mod phrases;
 pub mod platform;
 pub mod poses;
@@ -139,6 +140,11 @@ pub struct Overlay {
     pub flow: DropFlow,
     /// The last phase pushed into the animator, so a phase is only applied once.
     last_synced_phase: Phase,
+    /// The marker-driven Lottie player, when the Smooth style is active and a
+    /// valid Lottie loaded. `None` means the PNG sprite path.
+    lottie: Option<lottie::anim::ClipPlayer>,
+    /// When the Lottie player was last ticked, for its `dt`.
+    clip_last: Duration,
     /// The ingest progress, while eating.
     pub progress: Option<OverlayProgress>,
     /// The outcome toast, while it is on screen.
@@ -174,6 +180,8 @@ impl Overlay {
             snap: None,
             flow: DropFlow::new(),
             last_synced_phase: Phase::Idle,
+            lottie: None,
+            clip_last: Duration::ZERO,
             progress: None,
             toast: None,
             bubble: None,
@@ -209,6 +217,22 @@ impl Overlay {
     pub fn set_config(&mut self, config: Config) {
         self.animator.set_config(config);
         self.flow.set_reduce_motion(config.reduce_motion);
+        if let Some(player) = &mut self.lottie {
+            player.set_reduce_motion(config.reduce_motion);
+        }
+    }
+
+    /// Install (or clear, with `None`) the marker-driven Lottie player. The
+    /// Smooth style with a valid Lottie uses it; the sprite path is the
+    /// fallback. Called when the Lottie loads or the style changes.
+    pub fn set_lottie(&mut self, player: Option<lottie::anim::ClipPlayer>) {
+        self.lottie = player;
+        self.clip_last = self.started.elapsed();
+    }
+
+    /// Whether the overlay is drawing the Lottie (Smooth) rather than sprites.
+    pub fn has_lottie(&self) -> bool {
+        self.lottie.is_some()
     }
 
     /// Advance the animation by the wall-clock time since the last tick.
@@ -218,6 +242,8 @@ impl Overlay {
     /// expires the outcome toast.
     pub fn tick(&mut self) {
         let now = self.started.elapsed();
+        let dt = now.saturating_sub(self.clip_last).as_secs_f32().min(0.1);
+        self.clip_last = now;
         self.flow.tick(now);
         self.sync_phase(now);
         // The eating minimum just passed: show the held outcome toast with the
@@ -238,6 +264,11 @@ impl Overlay {
             }
         }
         self.pose = self.animator.tick(now);
+        // Advance the Lottie player with the animator's state (step 8-3).
+        if let Some(player) = &mut self.lottie {
+            player.set_state(self.animator.state());
+            player.tick(dt);
+        }
         self.expire_toast(Instant::now());
     }
 

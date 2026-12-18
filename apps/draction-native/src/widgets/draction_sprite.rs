@@ -87,6 +87,38 @@ pub fn hero_frame<'a>(
         .into()
 }
 
+/// A Lottie frame for the hero card (step 8-3): the rendered frame centred in
+/// the same tinted, rounded box as the sprite hero frame.
+pub fn lottie_hero_frame<'a>(
+    tokens: &'a Tokens,
+    frame: &(Vec<u8>, u32, u32),
+    sprite_size: f32,
+    box_size: f32,
+) -> El<'a> {
+    let (bytes, w, h) = frame;
+    let handle = iced::widget::image::Handle::from_rgba(*w, *h, bytes.clone());
+    let img = image(handle)
+        .width(sprite_size)
+        .height(sprite_size)
+        .content_fit(ContentFit::Fill);
+    container(img)
+        .width(box_size)
+        .height(box_size)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(
+                tokens.palette.tint(tokens.palette.draky, 0.12),
+            )),
+            border: Border {
+                radius: 14.0.into(),
+                ..Border::default()
+            },
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
 /// Shift a sprite by `(dx, dy)` px.
 ///
 /// The parent centres the returned container, so asymmetric padding moves the

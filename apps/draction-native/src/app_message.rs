@@ -355,6 +355,13 @@ pub enum Message {
     /// The 30 fps tick that advances the Draky preview while a preview pane is
     /// visible and `reduce_motion` is off.
     DrakyPreviewTick,
+    /// The Draky pane's "Animation style" option changed (step 8-3): Smooth
+    /// (Lottie) or Classic (sprites). Persisted in the native app's own
+    /// `ui_state.json`.
+    AnimationStyleChanged(crate::overlay::lottie::AnimationStyle),
+    /// The Draky pane's "Reload" button: re-read the Lottie override file and
+    /// re-apply the animation backend (step 8-3).
+    DrakyReloadLottie,
     /// A left press on the overlay window: drag it, or open the main window on
     /// a double click.
     OverlayPressed,

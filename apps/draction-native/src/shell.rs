@@ -83,6 +83,8 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                         settings,
                         locale,
                         pose: draky_pose,
+                        animation_style: state.ui_state.animation_style,
+                        lottie_frame: state.draky_preview.frame(),
                     },
                 ),
                 None => settings_placeholder(tokens, locale, Pane::Draky),
@@ -126,6 +128,7 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                 views::settings::about::AboutView {
                     locale,
                     pose: draky_pose,
+                    lottie_frame: state.draky_preview.frame(),
                 },
             ),
         };

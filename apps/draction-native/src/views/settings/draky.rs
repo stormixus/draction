@@ -13,6 +13,7 @@ use iced::{Alignment, Background, Border, Color, Fill, Padding};
 use crate::app::{Message, SettingsField};
 use crate::i18n::{Locale, tr};
 use crate::overlay::anim::Pose;
+use crate::overlay::lottie::AnimationStyle;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::widgets::{El, buttons, draction_sprite, pill, settings, switch};
 
@@ -26,6 +27,12 @@ pub struct DrakyView<'a> {
     pub locale: Locale,
     /// The animated preview pose for the hero card.
     pub pose: Pose,
+    /// The Draky "Animation style" (step 8-3), from the native app's own
+    /// `ui_state.json`.
+    pub animation_style: AnimationStyle,
+    /// The rendered Lottie frame for the hero card, when the Smooth style is
+    /// active and a valid Lottie loaded (step 8-3).
+    pub lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
 }
 
 /// `DRAKY_PERSONALITY_OPTIONS`.
@@ -59,8 +66,9 @@ pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
                 "Your desktop fairy. Tune how she looks, where she lives and how chatty she is.",
             )),
         ),
-        hero(tokens, locale, state.pose),
+        hero(tokens, locale, state.pose, state.lottie_frame),
         presence(tokens, locale, settings),
+        animation(tokens, locale, state.animation_style),
         personality(tokens, locale, settings),
         file_reactions(tokens, locale, settings),
     ]
@@ -69,12 +77,79 @@ pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
     .into()
 }
 
+/// The Animation section (step 8-3): the "Animation style" option and a
+/// "Reload" button that re-reads a Lottie override file from the base dir.
+fn animation<'a>(tokens: &'a Tokens, locale: Locale, style: AnimationStyle) -> El<'a> {
+    let options = vec![
+        settings::SelectOption {
+            value: "smooth".to_string(),
+            label: tr(locale, "Smooth (Lottie)"),
+        },
+        settings::SelectOption {
+            value: "classic".to_string(),
+            label: tr(locale, "Classic (sprites)"),
+        },
+    ];
+    let current = match style {
+        AnimationStyle::Smooth => "smooth",
+        AnimationStyle::Classic => "classic",
+    };
+    let select = settings::select(tokens, options, current, |value| {
+        Message::AnimationStyleChanged(if value == "classic" {
+            AnimationStyle::Classic
+        } else {
+            AnimationStyle::Smooth
+        })
+    });
+    let reload = buttons::button_widget(
+        tokens,
+        tr(locale, "Reload"),
+        buttons::Variant::Ghost,
+        Some(Message::DrakyReloadLottie),
+    );
+    let control: El<'a> = row![select, reload]
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center)
+        .into();
+
+    settings::section(
+        tokens,
+        tr(locale, "Animation"),
+        None,
+        column![settings::row_with_label(
+            tokens,
+            text(tr(locale, "Animation style"))
+                .size(type_scale::MD)
+                .color(tokens.palette.text)
+                .into(),
+            Some(tr(
+                locale,
+                "Smooth plays the Lottie animation; Classic uses the sprite frames. Reload re-reads an override file.",
+            )),
+            true,
+            control,
+        )]
+        .spacing(0.0)
+        .width(Fill)
+        .into(),
+    )
+}
+
 /// The hero card: animated sprite frame, heading, chip, description and the
 /// wave/reset buttons. `mb-6 flex gap-[18px] rounded-xl border border-border p-[18px]`.
-fn hero<'a>(tokens: &'a Tokens, locale: Locale, pose: Pose) -> El<'a> {
+fn hero<'a>(
+    tokens: &'a Tokens,
+    locale: Locale,
+    pose: Pose,
+    lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
+) -> El<'a> {
     // The animated sprite replaces the static mark; the frame keeps its tinted
-    // box and centers the sprite.
-    let frame = draction_sprite::hero_frame(tokens, &pose, SPRITE_SIZE, SPRITE_BOX);
+    // box and centers the sprite. With a Lottie frame (step 8-3) the hero shows
+    // that frame instead.
+    let frame = match lottie_frame {
+        Some(f) => draction_sprite::lottie_hero_frame(tokens, f, SPRITE_SIZE, SPRITE_BOX),
+        None => draction_sprite::hero_frame(tokens, &pose, SPRITE_SIZE, SPRITE_BOX),
+    };
 
     let heading = row![
         text("Draky")

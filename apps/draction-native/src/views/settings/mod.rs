@@ -231,6 +231,8 @@ mod tests {
                     settings: &settings,
                     locale,
                     pose: crate::overlay::anim::static_pose(crate::overlay::anim::State::Idle),
+                    animation_style: crate::overlay::lottie::AnimationStyle::default(),
+                    lottie_frame: None,
                 },
             );
             let _: El = safety::view(
@@ -262,6 +264,7 @@ mod tests {
                 about::AboutView {
                     locale,
                     pose: crate::overlay::anim::static_pose(crate::overlay::anim::State::Wave),
+                    lottie_frame: None,
                 },
             );
         }
