@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use draction_app_core::DractionRuntime;
+use draction_app_core::{DractionRuntime, IngestProgress};
 use draction_events::EventBus;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::app::{App, Message, DROP_BATCH_WINDOW, TEXT_DEBOUNCE, TICK_INTERVAL};
 use crate::widgets::nav_item::Pane;
@@ -118,6 +118,12 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
     // The corner-snap animation steps toward the target corner.
     if state.overlay.snapping() {
         subs.push(overlay_snap_subscription());
+    }
+
+    // The overlay's ingest progress streams while an overlay ingest is active;
+    // the generation keys the stream so overlapping ingests do not collide.
+    if let Some(generation) = state.overlay_ingest_generation {
+        subs.push(progress_subscription(generation));
     }
 
     // While the setting says "system", the theme follows the OS.
@@ -291,4 +297,49 @@ fn register_event_bus(runtime: &DractionRuntime) {
 /// Look up the bus registered for `port`.
 fn lookup_event_bus(port: u16) -> Option<Arc<EventBus>> {
     EVENT_BUSES.lock().ok()?.get(&port).cloned()
+}
+
+/// Process-wide registry of overlay ingest progress channels, keyed by the drop
+/// generation. The ingest task hands its receiver over here when the batch
+/// closes; the subscription takes it out and streams the progress messages.
+static PROGRESS_CHANNELS: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedReceiver<IngestProgress>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Record the progress receiver for an overlay ingest.
+pub(crate) fn register_progress(generation: u64, rx: mpsc::UnboundedReceiver<IngestProgress>) {
+    if let Ok(mut table) = PROGRESS_CHANNELS.lock() {
+        table.insert(generation, rx);
+    }
+}
+
+/// A stream that forwards one overlay ingest's progress to the app.
+///
+/// Keyed by the drop generation, so each ingest gets its own stream. The stream
+/// takes the receiver out of the registry and ends when the ingest drops its
+/// sender (`recv` then yields `None`).
+fn progress_subscription(generation: u64) -> iced::Subscription<Message> {
+    use tokio::sync::mpsc::UnboundedReceiver;
+    iced::Subscription::run_with(generation, |&gen_id| {
+        let rx: Option<UnboundedReceiver<IngestProgress>> = PROGRESS_CHANNELS
+            .lock()
+            .ok()
+            .and_then(|mut table| table.remove(&gen_id));
+        futures::stream::unfold(
+            rx,
+            move |state: Option<UnboundedReceiver<IngestProgress>>| async move {
+                let mut rx = match state {
+                    Some(rx) => rx,
+                    None => return None,
+                };
+                match rx.recv().await {
+                    Some(progress) => Some((
+                        Message::IngestProgress(gen_id, progress.percent),
+                        Some(rx),
+                    )),
+                    // The sender is gone: the ingest finished.
+                    None => None,
+                }
+            },
+        )
+    })
 }

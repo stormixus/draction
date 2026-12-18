@@ -384,6 +384,8 @@ pub enum Message {
     /// A left press on the overlay window: drag it, or open the main window on
     /// a double click.
     OverlayPressed,
+    /// The overlay toast's "Open Draction" link: bring the main window forward.
+    OverlayOpenMain,
     /// A file is hovering over the overlay window.
     OverlayFilesHovered,
     /// The drag left the overlay window.
@@ -481,8 +483,12 @@ pub enum Message {
     FilesHoveredLeft,
     /// One dropped path arrived.
     FileDropped(PathBuf),
-    /// An ingest finished.
-    IngestFinished(Result<Vec<IngestResult>, String>),
+    /// An ingest finished. The `Option` carries the overlay drop generation and
+    /// the number of dropped items when the drop came from the overlay window;
+    /// `None` for a main-window drop.
+    IngestFinished(Option<(u64, usize)>, Result<Vec<IngestResult>, String>),
+    /// An ingest progress update for an overlay drop: the percent done.
+    IngestProgress(u64, f64),
     /// The event bus produced something worth refreshing for.
     BusEvent(String),
     /// The event bus lagged and dropped messages.
@@ -511,13 +517,17 @@ pub enum UndoOutcome {
 /// Accumulated drop batch.
 ///
 /// iced delivers one `FileDropped` per file, so a multi-file drop has to be
-/// collected before a single ingest call.
+/// collected before a single ingest call. The batch also remembers whether it
+/// came from the overlay window and, if so, the drop generation the ingest must
+/// carry back so the verdict can be matched (and stale ones ignored).
 #[derive(Debug, Default)]
 pub(crate) struct DropBatch {
     /// Paths that arrived so far.
     pub(crate) paths: Vec<PathBuf>,
     /// When the batch window closes, if a batch is open.
     pub(crate) closes_at: Option<Instant>,
+    /// The overlay drop generation, set on the first overlay file.
+    pub(crate) overlay_generation: Option<u64>,
 }
 
 impl DropBatch {
@@ -531,10 +541,16 @@ impl DropBatch {
         self.closes_at = Some(Instant::now() + DROP_BATCH_WINDOW);
     }
 
-    /// Take the batch, leaving it empty.
-    pub(crate) fn take(&mut self) -> Vec<PathBuf> {
+    /// Record the overlay generation for this batch (the first overlay file).
+    pub(crate) fn set_overlay_generation(&mut self, generation: u64) {
+        self.overlay_generation = Some(generation);
+    }
+
+    /// Take the batch and its overlay generation, leaving it empty.
+    pub(crate) fn take(&mut self) -> (Vec<PathBuf>, Option<u64>) {
         self.closes_at = None;
-        std::mem::take(&mut self.paths)
+        let generation = self.overlay_generation.take();
+        (std::mem::take(&mut self.paths), generation)
     }
 }
 
@@ -616,6 +632,11 @@ pub struct App {
     /// bookkeeping.
     pub overlay: Overlay,
 
+    /// The generation of the overlay ingest whose progress is being shown, so
+    /// the progress subscription is only built while there is a channel to read
+    /// and overlapping ingests do not tear each other's subscription down.
+    pub overlay_ingest_generation: Option<u64>,
+
     /// Last tick instant, used to expire toasts and refresh relative times.
     pub now: DateTime<Utc>,
 
@@ -657,6 +678,7 @@ impl Default for App {
             drop_batch: DropBatch::default(),
             draky_preview: DrakyPreview::new(Config::default(), DrakyState::Idle),
             overlay: Overlay::new(Config::default()),
+            overlay_ingest_generation: None,
             now: Utc::now(),
             tokens_value: Tokens::default(),
         }

@@ -28,40 +28,31 @@ use crate::widgets::{El, pill, settings, switch};
 /// `undo_history_depth` (Inbox) and `log_level` (Advanced) all change the
 /// running app (step 3-6). `delete_source_after_ingest`, `conflict_resolution`
 /// and `date_subfolders` are applied by the core ingest
-/// (`crates/draction-app-core/src/lib.rs`). `max_file_size_mb` is read by
-/// ingest but has no iced control. `openclaw_paired` and `pairing_code` have
-/// no row of their own: the status chip and the disabled pairing button with
-/// its "Pairing is not available yet" hint already tell the truth.
+/// (`crates/draction-app-core/src/lib.rs`). The eight `draky_*` fields, the two
+/// toast toggles and `show_draky_on_launch` act on the overlay window and its
+/// drop behavior (steps 4-3/4-4), and `reduce_motion` now has an animated
+/// surface to act on. `max_file_size_mb` is read by ingest but has no iced
+/// control. `openclaw_paired` and `pairing_code` have no row of their own: the
+/// status chip and the disabled pairing button with its "Pairing is not
+/// available yet" hint already tell the truth.
 pub const INERT_FIELDS: &[&str] = &[
-    // General — Startup, and Reduce motion (no animated surface yet).
+    // General — Startup and Run minimized (window behavior is step 5).
     "launch_at_login",
-    "show_draky_on_launch",
     "run_minimized",
-    "reduce_motion",
     // Inbox — everything except the undo limits and the three fields the
     // core ingest applies.
     "inbox_location",
     "inbox_size_limit_gb",
     "auto_archive_days",
-    // Rules behavior — the engine ignores all of it.
+    // Rules behavior — the engine ignores all of it except the two toast
+    // toggles, which the overlay and the main window now honour.
     "match_policy",
     "concurrency",
     "unmatched_files_policy",
     "node_failure_policy",
     "auto_retry",
     "keep_partial_artifacts",
-    "toast_on_success",
-    "toast_on_failure",
     "notification_sound",
-    // Draky — the iced app has no overlay window.
-    "draky_overlay_visible",
-    "draky_always_on_top",
-    "draky_snap_to_corner",
-    "draky_size",
-    "draky_personality",
-    "draky_burp_on_success",
-    "draky_idle_behaviors",
-    "draky_file_type_munch",
     // Connections — the API bind and the bridge are fixed.
     "api_bind_address",
     "openclaw_auto_suggest_rules",
@@ -319,9 +310,9 @@ mod tests {
         }
     }
 
-    /// The inert list drives the chips: the fields that got a real effect in
-    /// step 3-6 are absent, the stored-but-inert ones are present, and no
-    /// field is listed twice.
+    /// The inert list drives the chips: the fields that got a real effect are
+    /// absent, the stored-but-inert ones are present, and no field is listed
+    /// twice.
     #[test]
     fn the_inert_list_matches_what_the_app_acts_on() {
         for field in [
@@ -332,15 +323,27 @@ mod tests {
             "undo_window_seconds",
             "undo_history_depth",
             "log_level",
+            // The overlay window and its drop behavior (steps 4-3/4-4).
+            "show_draky_on_launch",
+            "draky_overlay_visible",
+            "draky_always_on_top",
+            "draky_snap_to_corner",
+            "draky_size",
+            "draky_personality",
+            "draky_burp_on_success",
+            "draky_idle_behaviors",
+            "draky_file_type_munch",
+            "toast_on_success",
+            "toast_on_failure",
+            "reduce_motion",
         ] {
             assert!(!is_inert(field), "{field} has a real effect");
         }
         for field in [
             "launch_at_login",
-            "reduce_motion",
+            "run_minimized",
             "inbox_location",
             "match_policy",
-            "draky_size",
             "api_bind_address",
             "allowed_path_scopes",
             "log_retention_days",

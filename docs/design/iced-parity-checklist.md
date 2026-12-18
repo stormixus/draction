@@ -646,7 +646,7 @@ Source: `apps/draction-desktop/src/styles.css`.
 
 The following settings fields exist in the React UI and are persisted to `settings.json`. Most are stored but inert — no code in `crates/` reads them to change runtime behavior. A few are read by the core ingest (listed below).
 
-The iced port (step 3-7, corrected in 4-0) splits this list in three. Fields the iced shell or the core ingest acts on carry no chip. Fields that remain inert carry a muted "Not active yet" chip ("아직 적용 안 됨") next to the row label, driven by the single const list `INERT_FIELDS` in `apps/draction-native/src/views/settings/mod.rs`.
+The iced port (step 3-7, corrected in 4-0 and 4-4) splits this list in three. Fields the iced shell, the core ingest or the Draky overlay acts on carry no chip. Fields that remain inert carry a muted "Not active yet" chip ("아직 적용 안 됨") next to the row label, driven by the single const list `INERT_FIELDS` in `apps/draction-native/src/views/settings/mod.rs`.
 
 ### Acted on by the iced app (no chip)
 
@@ -668,20 +668,34 @@ The iced shell reads these directly (step 3-6), even though `crates/` still does
 - [ ] `conflict_resolution` — `Conflict::parse` picks the destination naming (append timestamp / rename / overwrite / skip).
 - [ ] `date_subfolders` — `draction_inbox::ingest::resolve_inbox_dir` appends a `YYYY-MM-DD` subfolder when true.
 
+### Acted on by the Draky overlay (no chip)
+
+The overlay window (step 4-3) and its drop behavior (step 4-4) read these, so they carry no chip:
+
+- [ ] `show_draky_on_launch` — `SettingsLoaded` opens the overlay at start when it and `draky_overlay_visible` are both true.
+- [ ] `draky_overlay_visible` — the setting toggle (and `Cmd/Ctrl+Shift+D`) opens or closes the overlay window.
+- [ ] `draky_always_on_top` — the overlay window's `Level::AlwaysOnTop`.
+- [ ] `draky_snap_to_corner` — after a drag, the overlay glides to the nearest screen corner.
+- [ ] `draky_size` — scales the overlay window and sprite (0.7 / 1.0 / 1.35).
+- [ ] `draky_personality` — picks the phrase voice: friendly (the React copy), professional (neutral) or silent (none), in en and ko.
+- [ ] `draky_burp_on_success` — the success burp, or a single happy hop.
+- [ ] `draky_idle_behaviors` — the periodic idle acts while idle.
+- [ ] `draky_file_type_munch` — the chew frames follow the first dropped file's type.
+- [ ] `toast_on_success`, `toast_on_failure` — gate the overlay outcome toast and the main-window ingest toast.
+- [ ] `reduce_motion` — the overlay and the settings previews show a static key frame and stop ticking.
+
 ### Stored but inert in the iced app ("Not active yet" chip)
 
 Every row editing one of these carries the chip; `INERT_FIELDS` is the single source of truth:
 
-- [ ] `launch_at_login`, `show_draky_on_launch`, `run_minimized` — General/Startup; no code reads them.
-- [ ] `reduce_motion` — the iced shell has no animated surface yet (no Lottie, no transitions).
+- [ ] `launch_at_login`, `run_minimized` — General/Startup; window behavior and login items are step 5, no code reads them yet.
 - [ ] `inbox_location` — ingest path is hardcoded to `{base_dir}/Inbox` in `crates/draction-app-core/src/lib.rs`.
 - [ ] `inbox_size_limit_gb` — validated in the API handler; no runtime enforcement.
 - [ ] `auto_archive_days` — no code reads it.
 - [ ] `match_policy` — the engine always uses `match_first_rule`.
 - [ ] `concurrency` — ingest uses a hardcoded semaphore of 4.
 - [ ] `unmatched_files_policy`, `node_failure_policy`, `auto_retry`, `keep_partial_artifacts` — no engine code reads them.
-- [ ] `toast_on_success`, `toast_on_failure`, `notification_sound` — the shell toasts unconditionally and plays no sound.
-- [ ] `draky_overlay_visible`, `draky_always_on_top`, `draky_snap_to_corner`, `draky_size`, `draky_personality`, `draky_burp_on_success`, `draky_idle_behaviors`, `draky_file_type_munch` — the iced app has no overlay window (the Tauri app reads `draky_overlay_visible` for `set_overlay_visible`).
+- [ ] `notification_sound` — the shell plays no sound.
 - [ ] `api_bind_address` — the API server binds hardcoded in `draction-api`.
 - [ ] `openclaw_auto_suggest_rules`, `openclaw_send_file_metadata` — no code reads them.
 - [ ] `allowed_path_scopes`, `allowed_dangerous_nodes`, `require_confirmation_for` — no scope or confirmation enforcement exists (`dangerous_nodes_enabled` follows the node list and is equally inert).

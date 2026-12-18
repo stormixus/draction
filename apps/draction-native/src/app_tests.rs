@@ -52,10 +52,24 @@ mod tests {
         assert!(batch.closes_at.is_some());
         assert_eq!(batch.paths.len(), 2);
 
-        assert_eq!(batch.take().len(), 2);
+        let (paths, generation) = batch.take();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(generation, None, "a main-window drop has no generation");
         // Taking empties it and clears the deadline, so the subscription stops.
-        assert!(batch.take().is_empty());
+        assert!(batch.take().0.is_empty());
         assert!(batch.closes_at.is_none());
+    }
+
+    #[test]
+    fn drop_batch_remembers_the_overlay_generation() {
+        let mut batch = DropBatch::default();
+        batch.set_overlay_generation(7);
+        batch.push(PathBuf::from("/tmp/a.txt"));
+
+        let (_, generation) = batch.take();
+        assert_eq!(generation, Some(7));
+        // Taking clears it, so the next batch starts fresh.
+        assert_eq!(batch.take().1, None);
     }
 
     #[test]

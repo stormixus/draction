@@ -8,13 +8,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use draction_app_core::IngestResult;
 use draction_domain::settings::Settings;
 
 use super::app::{
     draky_config, draky_scale, App, ConfirmAction, Message, RuleToggle, SettingsField, TextEdit,
     ToastAction, ToastTone, UndoOutcome, TEXT_DEBOUNCE,
 };
+use crate::i18n::Locale;
 use crate::overlay::anim::State as DrakyState;
+use crate::overlay::behavior::{self, Personality, Phase};
 use crate::overlay::platform;
 use crate::overlay::position;
 use crate::overlay::BASE_SIZE;
@@ -80,6 +83,10 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::OverlayPressed => overlay_pressed(state),
+        Message::OverlayOpenMain => match state.window_id {
+            Some(main) => iced::window::gain_focus(main),
+            None => iced::Task::none(),
+        },
         Message::OverlayFilesHovered => {
             state.overlay.hover();
             iced::Task::none()
@@ -89,10 +96,16 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::OverlayFileDropped(path) => {
-            // The overlay shares the main window's drop batch and ingest path.
-            // The eat/success animation transition is owned by the ingest
-            // result (a later sub-step); for now just record the activity.
             state.overlay.mark_activity();
+            // The first file of the batch starts the eat: the flow moves to
+            // Eating, the chew frames follow the file type and the reaction
+            // bubble shows. Later files just join the batch.
+            if state.drop_batch.paths.is_empty() {
+                let is_dir = path.is_dir();
+                let (personality, locale) = overlay_voice(state);
+                let generation = state.overlay.drop_started(&path, is_dir, personality, locale);
+                state.drop_batch.set_overlay_generation(generation);
+            }
             state.drop_batch.push(path);
             iced::Task::none()
         }
@@ -366,55 +379,80 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
 
-        Message::IngestFinished(Ok(results)) => {
-            let count = results.len();
-            let locale = state.locale();
-            let undo_entry = state.runtime.as_ref().and_then(|r| r.latest_undo());
-
-            // Remember the event so the toast's undo button has something to
-            // reverse, then build the action from the same entry.
-            let action = match &undo_entry {
-                Some(entry) => {
-                    state.undo_event_id = Some(entry.event_id.clone());
-                    Some(ToastAction {
-                        label: crate::i18n::tr(locale, "Undo"),
-                        message: Arc::new(Message::Undo),
-                    })
-                }
-                None => None,
-            };
-
-            if count > 0 {
-                state.push_toast(
-                    format!(
-                        "{} {}",
-                        count,
-                        crate::i18n::tr(locale, "Files added to Inbox")
-                    ),
-                    None,
-                    ToastTone::Success,
-                    Duration::from_secs(state.undo_window_secs() as u64),
-                    action,
-                );
+        Message::IngestFinished(tag, result) => {
+            // Only the current overlay ingest's result clears the generation;
+            // a stale one (an interrupted drop) leaves the newer ingest's
+            // progress subscription alone.
+            if let Some((generation, _)) = tag
+                && state.overlay_ingest_generation == Some(generation)
+            {
+                state.overlay_ingest_generation = None;
             }
-
-            state.refresh()
+            match tag {
+                // An overlay drop: the verdict drives Draky's phase and the
+                // overlay's own toast bubble, not the main window's stack.
+                Some((generation, dropped)) => overlay_ingest_finished(state, generation, dropped, result),
+                // A main-window drop: the shared toast stack, as before, but
+                // honouring the two toast toggles.
+                None => match result {
+                    Ok(results) => main_window_ingest_success(state, results),
+                    Err(error) => {
+                        let toast_on_failure = state
+                            .settings
+                            .as_ref()
+                            .map(|s| s.toast_on_failure)
+                            .unwrap_or(true);
+                        if toast_on_failure {
+                            state.push_toast(
+                                error,
+                                None,
+                                ToastTone::Error,
+                                Duration::from_millis(6000),
+                                None,
+                            );
+                        }
+                        iced::Task::none()
+                    }
+                },
+            }
         }
-        Message::IngestFinished(Err(error)) => {
-            state.push_toast(
-                error,
-                None,
-                ToastTone::Error,
-                Duration::from_millis(6000),
-                None,
-            );
+        Message::IngestProgress(generation, percent) => {
+            // Only the current drop's progress is shown; a stale channel's
+            // tail is ignored.
+            if generation == state.overlay.flow.generation() {
+                state.overlay.ingest_progress(percent);
+            }
             iced::Task::none()
         }
 
-        Message::BusEvent(event_type) if event_type.starts_with("RUN_") || event_type == "UNDO_DONE" => {
-            state.refresh()
+        Message::BusEvent(event_type) => {
+            let mut task = iced::Task::none();
+            if event_type.starts_with("RUN_") || event_type == "UNDO_DONE" {
+                task = state.refresh();
+            }
+            // The overlay reacts to the bus while its window is open.
+            if state.overlay.window_id.is_some() {
+                match event_type.as_str() {
+                    // RUN_FAILED overrides a success (the spec).
+                    "RUN_FAILED" => {
+                        let (personality, locale) = overlay_voice(state);
+                        let toast_on_failure = state
+                            .settings
+                            .as_ref()
+                            .map(|s| s.toast_on_failure)
+                            .unwrap_or(true);
+                        state.overlay.run_failed(personality, locale, toast_on_failure);
+                    }
+                    // A watched-folder ingest: a short eat+burp, but only when
+                    // no local drop owns the animator.
+                    "EVENT_INGESTED" if state.overlay.flow.phase() == Phase::Idle => {
+                        state.overlay.watched_ingest();
+                    }
+                    _ => {}
+                }
+            }
+            task
         }
-        Message::BusEvent(_) => iced::Task::none(),
 
         Message::BusLagged => {
             // Missed events mean the list may be stale; reload from the source.
@@ -972,24 +1010,138 @@ fn undo_last(state: &mut App) -> iced::Task<Message> {
 }
 
 /// Start an ingest for a batch of dropped paths.
-fn ingest_paths(state: &mut App, paths: Vec<PathBuf>) -> iced::Task<Message> {
+///
+/// `progress` is the overlay's progress channel (only overlay drops get one)
+/// and `tag` carries the overlay generation and dropped count so the result can
+/// be routed back to the drop-behavior flow.
+fn ingest_paths_tagged(
+    state: &mut App,
+    paths: Vec<PathBuf>,
+    progress: Option<draction_app_core::ProgressSender>,
+    tag: Option<(u64, usize)>,
+) -> iced::Task<Message> {
     let Some(runtime) = state.runtime.clone() else {
         return iced::Task::none();
     };
 
     iced::Task::perform(
-        async move { runtime.ingest_paths(paths, None).await.map_err(|e| e.to_string()) },
-        Message::IngestFinished,
+        async move {
+            runtime
+                .ingest_paths(paths, progress)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        move |result| Message::IngestFinished(tag, result),
     )
 }
 
 /// Ingest whatever the drop batch collected, clearing the batch first.
+///
+/// An overlay drop opens a progress channel (so the overlay can show the
+/// percent and ring) and tags the result with its generation; a main-window
+/// drop ingests without progress.
 pub(crate) fn ingest_batch_now(state: &mut App) -> iced::Task<Message> {
-    let paths = state.drop_batch.take();
+    let (paths, generation) = state.drop_batch.take();
     if paths.is_empty() {
         return iced::Task::none();
     }
-    ingest_paths(state, paths)
+    let dropped = paths.len();
+
+    match generation {
+        Some(drop_gen) => {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            crate::app_subscription::register_progress(drop_gen, rx);
+            state.overlay_ingest_generation = Some(drop_gen);
+            ingest_paths_tagged(state, paths, Some(tx), Some((drop_gen, dropped)))
+        }
+        None => ingest_paths_tagged(state, paths, None, None),
+    }
+}
+
+/// The personality and locale the overlay's phrases use.
+fn overlay_voice(state: &App) -> (Personality, Locale) {
+    let personality = state
+        .settings
+        .as_ref()
+        .map(|s| Personality::from_setting(&s.draky_personality))
+        .unwrap_or_default();
+    (personality, state.locale())
+}
+
+/// Route an overlay drop's ingest result into the behavior flow: classify it,
+/// feed the flow (which enforces the eating minimum and the `RUN_FAILED` veto)
+/// and let the overlay show the outcome toast.
+fn overlay_ingest_finished(
+    state: &mut App,
+    generation: u64,
+    dropped: usize,
+    result: Result<Vec<IngestResult>, String>,
+) -> iced::Task<Message> {
+    let verdict = match &result {
+        Ok(results) => behavior::classify(dropped, results),
+        Err(error) => behavior::classify_error(error),
+    };
+    let (personality, locale) = overlay_voice(state);
+    let (toast_on_success, toast_on_failure) = state
+        .settings
+        .as_ref()
+        .map(|s| (s.toast_on_success, s.toast_on_failure))
+        .unwrap_or((true, true));
+
+    state.overlay.ingest_finished(
+        generation,
+        verdict,
+        personality,
+        locale,
+        toast_on_success,
+        toast_on_failure,
+    );
+    // The matched rule may have created a run; refresh the lists.
+    state.refresh()
+}
+
+/// The main-window success toast: the count plus the undo action, as before,
+/// but only when `toast_on_success` is on. The undo event is remembered either
+/// way, so the keyboard shortcut still works with the toast suppressed.
+fn main_window_ingest_success(state: &mut App, results: Vec<IngestResult>) -> iced::Task<Message> {
+    let count = results.len();
+    let locale = state.locale();
+    let undo_entry = state.runtime.as_ref().and_then(|r| r.latest_undo());
+
+    // Remember the event so the undo button (or shortcut) has something to
+    // reverse, then build the action from the same entry.
+    let action = match &undo_entry {
+        Some(entry) => {
+            state.undo_event_id = Some(entry.event_id.clone());
+            Some(ToastAction {
+                label: crate::i18n::tr(locale, "Undo"),
+                message: Arc::new(Message::Undo),
+            })
+        }
+        None => None,
+    };
+
+    let toast_on_success = state
+        .settings
+        .as_ref()
+        .map(|s| s.toast_on_success)
+        .unwrap_or(true);
+
+    if count > 0 && toast_on_success {
+        state.push_toast(
+            format!(
+                "{} {}",
+                count,
+                crate::i18n::tr(locale, "Files added to Inbox")
+            ),
+            None,
+            ToastTone::Success,
+            Duration::from_secs(state.undo_window_secs() as u64),
+            action,
+        );
+    }
+
+    state.refresh()
 }
 
 /// A left press on the overlay: a double click opens the main window, a single
