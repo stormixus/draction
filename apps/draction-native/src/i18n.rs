@@ -130,7 +130,7 @@ const KO: [(&str, &str); 317] = [
         "Move processed files into ~/Draction/Archive after…",
         "처리된 파일을 일정 기간 뒤 ~/Draction/Archive로 옮깁니다.",
     ),
-    ("Off", "끔"),
+    ("Off", "사용 안 함"),
     ("days", "일"),
     ("Undo", "되돌리기"),
     ("Undo window", "되돌리기 가능 시간"),
@@ -175,10 +175,10 @@ const KO: [(&str, &str); 317] = [
     ("Flag only", "표시만 하기"),
     ("Archive", "보관"),
     ("Workflow execution", "워크플로 실행"),
-    ("On node failure", "노드 실패 시"),
+    ("On node failure", "작업 실패 시"),
     (
         "Stop workflow at the first failed node.",
-        "처음 실패한 노드에서 워크플로를 중단합니다.",
+        "처음 실패한 작업에서 워크플로를 중단합니다.",
     ),
     ("Fail-fast (default)", "즉시 실패 (기본)"),
     ("Continue workflow", "워크플로 계속"),
@@ -316,7 +316,7 @@ const KO: [(&str, &str); 317] = [
     ("Allowed scope", "허용된 범위"),
     ("Remove", "제거"),
     ("Add", "추가"),
-    ("Dangerous nodes", "위험 노드"),
+    ("Dangerous nodes", "위험한 작업"),
     (
         "Disabled by default. Each one needs a second confirmation.",
         "기본적으로 꺼져 있으며 각각 추가 확인이 필요합니다.",
@@ -530,11 +530,11 @@ const KO: [(&str, &str); 317] = [
     ),
     (
         "The '{subject}' node is dangerous and is not allowed. Enable it in Settings > Safety.",
-        "'{subject}' 노드는 위험해서 허용되지 않습니다. 안전 설정에서 활성화하세요.",
+        "'{subject}' 작업은 위험해서 허용되지 않습니다. 안전 설정에서 활성화하세요.",
     ),
     (
         "The '{subject}' node is allowed, but this version cannot run it yet.",
-        "'{subject}' 노드는 허용되었지만 이 버전에서는 아직 실행할 수 없습니다.",
+        "'{subject}' 작업은 허용되었지만 이 버전에서는 아직 실행할 수 없습니다.",
     ),
     (
         "The confirmation was declined: the rule would have written to {subject}.",
@@ -560,7 +560,7 @@ const KO: [(&str, &str); 317] = [
     // old React hint ("each one needs a second confirmation") stays for parity.
     (
         "Disabled by default. This version blocks these nodes and cannot run them even when allowed.",
-        "기본적으로 비활성화됩니다. 이 버전은 이러한 노드를 차단하며 허용되더라도 실행할 수 없습니다.",
+        "기본적으로 비활성화됩니다. 이 버전은 이러한 작업을 차단하며 허용되더라도 실행할 수 없습니다.",
     ),
     // The batch-refusal toast (step 7-3): built from the structured
     // ConfirmationRefused fields, never the core's English message. A user
@@ -912,6 +912,23 @@ mod tests {
         assert_eq!(keys.len(), before, "the Korean table has duplicate keys");
     }
 
+    /// Every key in the table carries real Korean text: never empty, and never
+    /// just the English key passed through. A key with no Korean translation is
+    /// a wording bug, so this fails the build.
+    #[test]
+    fn every_key_has_korean_text() {
+        for (key, korean) in KO {
+            assert!(
+                !korean.trim().is_empty(),
+                "{key} has no Korean text"
+            );
+            assert_ne!(
+                korean, key,
+                "{key} is untranslated: the Korean entry repeats the English key"
+            );
+        }
+    }
+
     #[test]
     fn iced_only_strings_are_translated_too() {
         for key in [
@@ -1106,6 +1123,146 @@ mod tests {
             missing.is_empty(),
             "these tr() literals have no Korean entry: {missing:?}"
         );
+    }
+
+    /// User-visible literals that are legitimately not translated: brand and
+    /// character names plus single-glyph decorations. Anything else a text
+    /// constructor receives must go through `tr`, or the Korean UI shows an
+    /// English fragment.
+    const BYPASS_ALLOWLIST: &[(&str, &str)] = &[
+        ("Draction", "brand name"),
+        ("Draky", "character name"),
+        ("×", "close-button glyph"),
+        ("›", "chevron glyph"),
+        ("z Z", "sleep-bubble decoration"),
+        ("S", "small-size glyph on the Draky slider"),
+        ("L", "large-size glyph on the Draky slider"),
+    ];
+
+    /// The UI surfaces whose visible text must go through `tr`: the panes, the
+    /// shared widgets, the shell, the tray/macOS menu and the overlay bubble.
+    /// Snapshot tools and test modules are not user-visible and are skipped.
+    fn ui_scan_targets() -> Vec<std::path::PathBuf> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        vec![
+            src.join("views"),
+            src.join("widgets"),
+            src.join("shell"),
+            src.join("shell.rs"),
+            src.join("tray.rs"),
+            src.join("overlay/view.rs"),
+        ]
+    }
+
+    /// No user-visible string literal reaches a text constructor without going
+    /// through `tr`. A literal outside the allowlist is a wording bypass.
+    #[test]
+    fn no_user_visible_literal_bypasses_tr() {
+        let mut literals: Vec<String> = Vec::new();
+        for target in ui_scan_targets() {
+            collect_bypass_literals(&target, &mut |literal| literals.push(literal.to_string()));
+        }
+        // The scan must actually find the UI's text() calls, not pass vacuously.
+        assert!(
+            literals.len() >= 10,
+            "the scan found only {} text-constructor literals",
+            literals.len()
+        );
+        let unexpected: Vec<String> = literals
+            .iter()
+            .filter(|lit| !BYPASS_ALLOWLIST.iter().any(|(allowed, _)| allowed == lit))
+            .cloned()
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "these user-visible literals bypass tr(): {unexpected:?}"
+        );
+    }
+
+    /// Walk `path` (file or directory) and call `visit` with every string
+    /// literal passed directly to a text constructor. Test modules are skipped.
+    fn collect_bypass_literals(path: &std::path::Path, visit: &mut dyn FnMut(&str)) {
+        if path.is_dir() {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                collect_bypass_literals(&entry.path(), visit);
+            }
+            return;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            return;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.ends_with("_tests.rs") || name == "tests.rs" {
+            return;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for literal in bypass_literals(&source) {
+            visit(&literal);
+        }
+    }
+
+    /// Every string literal given directly to `text`, `Text::new`,
+    /// `Button::new`, `tooltip` or `with_tooltip` instead of through `tr`.
+    ///
+    /// A constructor whose first argument is `tr(...)`, `format!(...)` or a
+    /// variable is not a bypass, so only a literal opening quote counts.
+    fn bypass_literals(source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for signature in ["text(", "Text::new(", "Button::new(", "tooltip(", "with_tooltip("] {
+            let mut cursor = 0;
+            while let Some(rel) = source[cursor..].find(signature) {
+                let start = cursor + rel;
+                cursor = start + signature.len();
+                // The signature must be a whole identifier, not the tail of a
+                // longer one (`context(` for `text(`, `my_tooltip(` for
+                // `tooltip(`). `with_tooltip(` is matched by its own signature.
+                if start > 0
+                    && source[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+                let arg = skip_whitespace(source, cursor);
+                if let Some(literal) = extract_string_literal(source, arg) {
+                    out.push(literal);
+                }
+            }
+        }
+        out
+    }
+
+    /// The string literal whose opening quote is at `from`, escapes resolved.
+    fn extract_string_literal(source: &str, from: usize) -> Option<String> {
+        let bytes = source.as_bytes();
+        if from >= bytes.len() || bytes[from] != b'"' {
+            return None;
+        }
+        let mut cursor = from + 1;
+        let mut literal = String::new();
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                b'\\' => {
+                    cursor += 1;
+                    let escaped = source[cursor..].chars().next()?;
+                    literal.push(escaped);
+                    cursor += escaped.len_utf8();
+                }
+                b'"' => return Some(literal),
+                _ => {
+                    let ch = source[cursor..].chars().next()?;
+                    literal.push(ch);
+                    cursor += ch.len_utf8();
+                }
+            }
+        }
+        None
     }
 
     /// Walk `dir` and call `visit` with every string literal that appears as
