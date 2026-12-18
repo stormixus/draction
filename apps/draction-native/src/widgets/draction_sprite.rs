@@ -14,10 +14,11 @@
 use std::sync::LazyLock;
 
 use iced::widget::{container, image};
-use iced::{ContentFit, Padding};
+use iced::{Background, Border, ContentFit, Padding};
 
 use crate::overlay::anim::Pose;
 use crate::overlay::sprite;
+use crate::theme::Tokens;
 use crate::widgets::El;
 
 /// One image handle per sheet frame, built once from the embedded bytes.
@@ -57,6 +58,33 @@ pub fn pose_sprite<'a>(pose: &Pose, base: f32) -> El<'a> {
         .rotation(rotation);
 
     offset(sprite.into(), pose.dx, pose.dy)
+}
+
+/// The hero-card frame shared by the Draky and About panes: the sprite centred
+/// in a tinted, rounded box (`rounded-xl` with a 12% draky tint). Align, not
+/// `center_x`/`center_y`, which would overwrite the fixed box with `Fill`.
+pub fn hero_frame<'a>(
+    tokens: &'a Tokens,
+    pose: &Pose,
+    sprite_size: f32,
+    box_size: f32,
+) -> El<'a> {
+    container(pose_sprite(pose, sprite_size))
+        .width(box_size)
+        .height(box_size)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(
+                tokens.palette.tint(tokens.palette.draky, 0.12),
+            )),
+            border: Border {
+                radius: 14.0.into(),
+                ..Border::default()
+            },
+            ..iced::widget::container::Style::default()
+        })
+        .into()
 }
 
 /// Shift a sprite by `(dx, dy)` px.

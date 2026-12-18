@@ -1,7 +1,7 @@
 //! Keyboard shortcuts, ported from the `keydown` handler in `App.tsx` plus the
 //! undo shortcut the checklist adds.
 
-use iced::keyboard::{Event, Key, Modifiers};
+use iced::keyboard::{Event, Key, Modifiers, key::Named};
 use iced::Subscription;
 
 /// A shortcut the app recognises.
@@ -13,6 +13,8 @@ pub enum Shortcut {
     Undo,
     /// `Cmd/Ctrl + Shift + D` — toggle the Draky overlay window.
     ToggleOverlay,
+    /// `Escape` — close the open dialog.
+    CloseDialog,
 }
 
 /// Match a key press against the shortcut table.
@@ -20,6 +22,11 @@ pub enum Shortcut {
 /// Each shortcut carries its own modifier requirement, so `Cmd+Shift+Z` does
 /// not undo while `Cmd+Shift+D` toggles the overlay.
 pub fn shortcut_for(key: &Key, modifiers: Modifiers) -> Option<Shortcut> {
+    // Escape closes the open dialog; it needs no modifier.
+    if matches!(key, Key::Named(Named::Escape)) && modifiers.is_empty() {
+        return Some(Shortcut::CloseDialog);
+    }
+
     let command = modifiers.contains(Modifiers::COMMAND) || modifiers.contains(Modifiers::CTRL);
     if !command {
         return None;
@@ -122,6 +129,19 @@ mod tests {
     #[test]
     fn unrelated_keys_match_nothing() {
         assert_eq!(shortcut_for(&char("x"), Modifiers::COMMAND), None);
-        assert_eq!(shortcut_for(&Key::Named(iced::keyboard::key::Named::Escape), Modifiers::COMMAND), None);
+        assert_eq!(shortcut_for(&Key::Named(Named::Escape), Modifiers::COMMAND), None);
+    }
+
+    #[test]
+    fn escape_closes_the_dialog_without_modifiers() {
+        assert_eq!(
+            shortcut_for(&Key::Named(Named::Escape), Modifiers::NONE),
+            Some(Shortcut::CloseDialog)
+        );
+        // With a modifier it is not the dialog shortcut.
+        assert_eq!(
+            shortcut_for(&Key::Named(Named::Escape), Modifiers::SHIFT),
+            None
+        );
     }
 }

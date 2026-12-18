@@ -8,15 +8,16 @@
 //! are never touched, so a snapshot run cannot change the user's preferences.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use iced::window::Screenshot;
 
-use crate::app::{App, ConfirmAction, Message, ToastAction, ToastTone};
+use crate::app::{App, Message};
 use crate::overlay::poses;
-use crate::overlay::view;
-use crate::widgets::nav_item::Pane;
+use crate::snapshot_gif::{ANIM_FPS, ANIM_FRAMES, ANIM_SETTLE, ANIM_SIZE, encode_gif_task, resize_frame};
+use crate::snapshot_shots::{EXTRA_SHOTS, SHOTS, Shot, apply, file_name};
+
+pub use crate::snapshot_gif::{anim_view, gif_encoded};
 
 /// How long the app waits after a state change before capturing, so the new
 /// pane has actually been rendered. Snapshot mode is a diagnostic tool; a
@@ -28,61 +29,6 @@ pub const RENDER_SETTLE: Duration = Duration::from_millis(500);
 /// thread decodes and uploads them), so the window needs the extra time — and
 /// the redraw tick — for every frame to land before the screenshot.
 pub const POSES_SETTLE: Duration = Duration::from_millis(2500);
-
-/// What a shot stages beyond the pane/theme/locale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scene {
-    /// Just the pane.
-    Plain,
-    /// Open the run detail modal for this run id.
-    RunDetail(&'static str),
-    /// Show the undo toast.
-    UndoToast,
-    /// Show the erase confirmation dialog.
-    ConfirmErase,
-}
-
-/// One screenshot: the pane to show, the theme/locale to force, the file-name
-/// slug and the scene to stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shot {
-    /// The pane to render.
-    pub pane: Pane,
-    /// The forced `settings.theme`: `"dark"` or `"light"`.
-    pub theme: &'static str,
-    /// The forced `settings.language`: `"ko"` or `"en"`.
-    pub lang: &'static str,
-    /// The file-name slug: `<slug>-<theme>-<lang>.png`.
-    pub slug: &'static str,
-    /// The extra state the shot stages.
-    pub scene: Scene,
-}
-
-/// The full shot list: every settings pane in dark+ko, plus runs, rules and
-/// general in light+en.
-pub const SHOTS: [Shot; 11] = [
-    Shot { pane: Pane::General, theme: "dark", lang: "ko", slug: "general", scene: Scene::Plain },
-    Shot { pane: Pane::Inbox, theme: "dark", lang: "ko", slug: "inbox", scene: Scene::Plain },
-    Shot { pane: Pane::RulesBehavior, theme: "dark", lang: "ko", slug: "rules_behavior", scene: Scene::Plain },
-    Shot { pane: Pane::Draky, theme: "dark", lang: "ko", slug: "draky", scene: Scene::Plain },
-    Shot { pane: Pane::Connections, theme: "dark", lang: "ko", slug: "connections", scene: Scene::Plain },
-    Shot { pane: Pane::Safety, theme: "dark", lang: "ko", slug: "safety", scene: Scene::Plain },
-    Shot { pane: Pane::Advanced, theme: "dark", lang: "ko", slug: "advanced", scene: Scene::Plain },
-    Shot { pane: Pane::About, theme: "dark", lang: "ko", slug: "about", scene: Scene::Plain },
-    Shot { pane: Pane::Runs, theme: "light", lang: "en", slug: "runs", scene: Scene::Plain },
-    Shot { pane: Pane::Rules, theme: "light", lang: "en", slug: "rules", scene: Scene::Plain },
-    Shot { pane: Pane::General, theme: "light", lang: "en", slug: "general", scene: Scene::Plain },
-];
-
-/// The extra shots, run only when the database was seeded (both
-/// `DRACTION_SNAPSHOT_DIR` and `DRACTION_BASE_DIR` set): the runs list with the
-/// seeded data, the failed run's detail, the undo toast and the erase dialog.
-pub const EXTRA_SHOTS: [Shot; 4] = [
-    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "runs", scene: Scene::Plain },
-    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "run-detail", scene: Scene::RunDetail(crate::snapshot_seed::FAILED_RUN_ID) },
-    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "toast-undo", scene: Scene::UndoToast },
-    Shot { pane: Pane::Advanced, theme: "dark", lang: "ko", slug: "confirm-erase", scene: Scene::ConfirmErase },
-];
 
 /// Which part of the snapshot run to perform (`DRACTION_SNAPSHOT_ONLY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,21 +52,6 @@ pub fn only_from_env() -> Option<Only> {
 pub const POSES_FILE: &str = "overlay-poses.png";
 /// The overlay window screenshot's file name.
 pub const WINDOW_FILE: &str = "overlay-window.png";
-
-/// The GIF stage: frames per second and seconds per state, per the task
-/// (2.5 s per state at 30 fps).
-pub const ANIM_FPS: u32 = 30;
-pub const ANIM_SECONDS: f32 = 2.5;
-/// The GIF window's size in logical pixels.
-pub const ANIM_SIZE: f32 = 300.0;
-/// How long the GIF window gets after a pose is set before its capture: the
-/// snapshot tick redraws at 30 fps, so one tick plus a margin.
-pub const ANIM_SETTLE: Duration = Duration::from_millis(60);
-/// The mid-grey background the GIF frames are reviewed on.
-pub const ANIM_BACKGROUND: iced::Color = iced::Color::from_rgb(0.5, 0.5, 0.5);
-
-/// The frames per GIF state: [`ANIM_SECONDS`] at [`ANIM_FPS`].
-pub const ANIM_FRAMES: usize = (ANIM_SECONDS * ANIM_FPS as f32) as usize;
 
 /// Which snapshot stage is running.
 #[derive(Debug, Clone)]
@@ -164,11 +95,6 @@ pub fn dir_from_env() -> Option<PathBuf> {
         .ok()
         .filter(|dir| !dir.trim().is_empty())
         .map(PathBuf::from)
-}
-
-/// The file name `<slug>-<theme>-<lang>.png`.
-pub fn file_name(shot: &Shot) -> String {
-    format!("{}-{}-{}.png", shot.slug, shot.theme, shot.lang)
 }
 
 /// Which stage a capture belongs to, copied out of the run so the borrow of
@@ -334,7 +260,7 @@ pub fn settle() -> iced::Task<Message> {
 }
 
 /// Snapshot mode: wait `duration` for the window to render, then capture.
-fn settle_with(duration: Duration) -> iced::Task<Message> {
+pub(super) fn settle_with(duration: Duration) -> iced::Task<Message> {
     iced::Task::perform(
         async move {
             tokio::time::sleep(duration).await;
@@ -387,161 +313,6 @@ fn open_anim(state: &mut App) -> iced::Task<Message> {
     opened.map(|_| Message::SnapshotAnimOpened)
 }
 
-/// The GIF window's content: the overlay's own layers for the current pose on
-/// a mid-grey background, so the motion can be reviewed frame by frame.
-pub fn anim_view(state: &App) -> iced::Element<'static, Message> {
-    let Some(run) = state.snapshot.as_ref() else {
-        return iced::widget::Space::new()
-            .width(ANIM_SIZE)
-            .height(ANIM_SIZE)
-            .into();
-    };
-    let Some(pose) = run.anim_pose.as_ref() else {
-        return iced::widget::Space::new()
-            .width(ANIM_SIZE)
-            .height(ANIM_SIZE)
-            .into();
-    };
-    let anim_state = poses::STATES[run.anim_state.min(poses::STATES.len() - 1)];
-    let tokens = state.tokens();
-    let glow = (pose.glow >= 0.01).then_some(match anim_state {
-        poses::State::Fail | poses::State::TooBig => tokens.palette.danger,
-        _ => tokens.accent,
-    });
-    let t = run.anim_frame as f32 / ANIM_FPS as f32;
-    let sleep_phase =
-        (anim_state == poses::State::Sleep).then_some((t % 2.4) / 2.4);
-
-    iced::widget::container(view::anim_cell(pose, glow, sleep_phase, ANIM_SIZE))
-        .width(ANIM_SIZE)
-        .height(ANIM_SIZE)
-        .style(|_| iced::widget::container::Style {
-            background: Some(iced::Background::Color(ANIM_BACKGROUND)),
-            ..iced::widget::container::Style::default()
-        })
-        .into()
-}
-
-/// The GIF window's capture at the display scale, resized to the GIF's
-/// [`ANIM_SIZE`] box so the frames are 300x300 regardless of the scale factor.
-fn resize_frame(screenshot: &Screenshot) -> Vec<u8> {
-    use image::imageops::FilterType;
-    let image = match image::RgbaImage::from_raw(
-        screenshot.size.width,
-        screenshot.size.height,
-        screenshot.rgba.to_vec(),
-    ) {
-        Some(image) => image,
-        None => return screenshot.rgba.to_vec(),
-    };
-    let resized = image::imageops::resize(
-        &image,
-        ANIM_SIZE as u32,
-        ANIM_SIZE as u32,
-        FilterType::Triangle,
-    );
-    resized.into_raw()
-}
-
-/// Encode a GIF on a blocking thread so the UI thread stays free, delivering
-/// the result as [`Message::SnapshotGifEncoded`].
-fn encode_gif_task(dir: PathBuf, name: String, frames: Vec<u8>) -> iced::Task<Message> {
-    iced::Task::perform(
-        async move {
-            let result =
-                tokio::task::spawn_blocking(move || encode_gif(&dir, &name, &frames)).await;
-            match result {
-                Ok(inner) => inner,
-                Err(error) => Err(error.to_string()),
-            }
-        },
-        Message::SnapshotGifEncoded,
-    )
-}
-
-/// Snapshot mode: a GIF finished encoding. Advance to the next state, or exit
-/// once the last one is written.
-pub fn gif_encoded(state: &mut App, result: Result<(), String>) -> iced::Task<Message> {
-    let Some(run) = state.snapshot.as_mut() else {
-        return iced::Task::none();
-    };
-    if let Err(error) = result {
-        tracing::error!(%error, "snapshot gif encode failed");
-        std::process::exit(1);
-    }
-    run.anim_state += 1;
-    run.anim_frame = 0;
-    if run.anim_state >= poses::STATES.len() {
-        tracing::info!("snapshot mode complete");
-        std::process::exit(0);
-    }
-    run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], 0.0));
-    settle_with(ANIM_SETTLE)
-}
-
-/// Encode the collected RGBA frames as a looping GIF at [`ANIM_FPS`].
-fn encode_gif(dir: &Path, name: &str, frames: &[u8]) -> Result<(), String> {
-    use image::codecs::gif::{GifEncoder, Repeat};
-    use image::{Delay, Frame};
-
-    let file = std::fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
-    let mut encoder = GifEncoder::new(file);
-    encoder
-        .set_repeat(Repeat::Infinite)
-        .map_err(|e| e.to_string())?;
-    let delay = Delay::from_numer_denom_ms(1000 / ANIM_FPS, 1);
-    let stride = (ANIM_SIZE as u32 * ANIM_SIZE as u32 * 4) as usize;
-    for chunk in frames.chunks(stride) {
-        let image = image::RgbaImage::from_raw(ANIM_SIZE as u32, ANIM_SIZE as u32, chunk.to_vec())
-            .ok_or_else(|| "a GIF frame has the wrong size".to_string())?;
-        encoder
-            .encode_frame(Frame::from_parts(image, 0, 0, delay))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// Apply a shot's pane, theme and locale to the app — in memory only, so no
-/// settings save is triggered and the disk keeps the user's preferences — then
-/// stage the shot's scene. The staged state (open run, confirm dialog, toasts)
-/// is reset first so one shot's modal never leaks into the next.
-pub fn apply(app: &mut App, shot: &Shot) {
-    app.pane = shot.pane;
-    if let Some(settings) = app.settings.as_mut() {
-        settings.theme = shot.theme.to_string();
-        settings.language = shot.lang.to_string();
-    }
-    app.refresh_tokens();
-
-    app.selected_run = None;
-    app.confirm = None;
-    app.toasts.clear();
-    match shot.scene {
-        Scene::Plain => {}
-        Scene::RunDetail(id) => app.selected_run = Some(id.to_string()),
-        Scene::UndoToast => {
-            // The undo toast the ingest success shows: a count plus the Undo
-            // action. The event id is only needed for the action to work.
-            app.undo_event_id = Some("evt_seed_0".to_string());
-            let action = ToastAction {
-                label: crate::i18n::tr(app.locale(), "Undo"),
-                message: Arc::new(Message::Undo),
-            };
-            app.push_toast(
-                format!(
-                    "1 {}",
-                    crate::i18n::tr(app.locale(), "Files added to Inbox")
-                ),
-                None,
-                ToastTone::Success,
-                Duration::from_secs(30),
-                Some(action),
-            );
-        }
-        Scene::ConfirmErase => app.confirm = Some(ConfirmAction::EraseRuntime),
-    }
-}
-
 /// Encode `screenshot` as a PNG and write it to `dir/name`.
 pub fn save(dir: &Path, screenshot: &Screenshot, name: &str) -> Result<(), String> {
     let file = std::fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
@@ -562,63 +333,6 @@ pub fn save(dir: &Path, screenshot: &Screenshot, name: &str) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The list covers exactly the required combinations: the eight settings
-    /// panes in dark+ko, plus runs, rules and general in light+en.
-    #[test]
-    fn the_shot_list_covers_the_required_combinations() {
-        let dark_ko: Vec<&Shot> = SHOTS
-            .iter()
-            .filter(|shot| shot.theme == "dark" && shot.lang == "ko")
-            .collect();
-        assert_eq!(dark_ko.len(), 8);
-        for pane in Pane::SETTINGS {
-            assert!(
-                dark_ko.iter().any(|shot| shot.pane == pane),
-                "{pane:?} is missing in dark+ko"
-            );
-        }
-
-        let light_en: Vec<&Shot> = SHOTS
-            .iter()
-            .filter(|shot| shot.theme == "light" && shot.lang == "en")
-            .collect();
-        assert_eq!(light_en.len(), 3);
-        for pane in [Pane::Runs, Pane::Rules, Pane::General] {
-            assert!(
-                light_en.iter().any(|shot| shot.pane == pane),
-                "{pane:?} is missing in light+en"
-            );
-        }
-    }
-
-    #[test]
-    fn file_names_follow_the_slug_theme_lang_pattern() {
-        let shot = Shot {
-            pane: Pane::RulesBehavior,
-            theme: "dark",
-            lang: "ko",
-            slug: "rules_behavior",
-            scene: Scene::Plain,
-        };
-        assert_eq!(file_name(&shot), "rules_behavior-dark-ko.png");
-    }
-
-    /// The seeded extras cover the four views the task names, each with a
-    /// distinct file name.
-    #[test]
-    fn the_extra_shots_have_distinct_file_names() {
-        let names: Vec<String> = EXTRA_SHOTS.iter().map(file_name).collect();
-        assert_eq!(
-            names,
-            vec![
-                "runs-dark-ko.png",
-                "run-detail-dark-ko.png",
-                "toast-undo-dark-ko.png",
-                "confirm-erase-dark-ko.png"
-            ]
-        );
-    }
 
     /// A saved PNG decodes back to the exact pixels it was built from, at the
     /// right size — so a blank or truncated write cannot pass.

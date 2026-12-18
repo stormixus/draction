@@ -146,7 +146,6 @@ impl Animator {
     }
 
     /// Pick the chew frames by the first dropped file's type.
-    #[allow(dead_code)] // the overlay's drop handler calls this; the previews do not eat
     pub fn set_eating_file(&mut self, kind: FileKind) {
         self.eating_file = kind;
     }

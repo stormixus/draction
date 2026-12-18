@@ -21,13 +21,43 @@ Source files referenced:
 
 ---
 
+## Open decisions
+
+Product decisions that block the remaining parity items. Recorded here so the
+audit (step 6-3) does not silently tick them:
+
+- **`allowed_path_scopes` vs the default rules.** The default scopes are
+  `~/Draction/Inbox` and `~/Draction/Work` (`crates/draction-domain/src/settings.rs`),
+  but the seeded default rules move files to `~/Draction/Photos`,
+  `~/Draction/Videos` and `~/Draction/Documents` (`crates/draction-app-core/src/store.rs`).
+  Scope enforcement does not exist yet; when it is implemented it would block
+  the default rules unless the defaults change first (widen the default scopes
+  or retarget the rules). A product decision is needed before enforcement.
+- **Dangerous nodes and confirmations are not enforced.** The
+  `allowed_dangerous_nodes` and `require_confirmation_for` switches are stored
+  but inert: the engine runs `exec`/`ssh`/`delete` nodes without a second
+  confirmation, and batch ingests are not gated. Enforcement is a product
+  decision (which nodes count as dangerous, where the confirmation UI lives).
+- **Pairing has no backend.** The Connections pane's pairing input and
+  "Approve incoming" button are UI only: there is no pairing protocol, no
+  OpenClaw bridge backend, and nothing ever sets `openclaw_paired`. The pane
+  says "Not connected" honestly.
+- **No update channel.** The About pane's "Check for updates" button says
+  "This build has no update channel." — there is no update feed, no bundled
+  release notes, and no signing identity to verify against.
+- **No app bundle/signing for the native app yet.** `draction-native` runs as
+  a bare binary from `target/release/`; there is no `.app` bundle, no icon, no
+  codesign/notarization, and no installer. Packaging is a separate work item.
+
+---
+
 ## Shell / sidebar
 
 Source: `apps/draction-desktop/src/App.tsx` lines 31–45, 155–244.
 
 - [x] Window title is "Draction" (from `tauri.conf.json` main window `"title": "Draction"`).
 - [x] Sidebar width is 196px (`w-[196px]`), background `bg-sidebar`, padding `py-3.5 px-2.5`.
-- [x] Brand block at top: 28×28px radial-gradient circle (teal `#2dd4bf` → `#0f766e`), "Draction" label at 13px semibold, version string "v0.1.4 · 9400" at 10.5px mono subtle.
+- [x] Brand block at top: 28×28px radial-gradient circle (teal `#2dd4bf` → `#0f766e`), "Draction" label at 13px semibold, version string "v0.1.4 · 9400" at 10.5px mono subtle. — iced port: the version string is the native crate's own version (`v0.1.0 · <port>`), built from `CARGO_PKG_VERSION` and the runtime's real port; the 28px mark is the Draky head on a teal rounded square (iced has no radial gradient).
 - [x] Brand block has bottom border (`border-b border-border pb-3.5 pt-1`).
 - [x] Dashboard group: two nav items — "Runs" (InboxIcon) and "Rules" (RulesIcon), each rendered via `NavItem`.
 - [x] Separator line (`my-2 border-b border-border`) between dashboard group and settings group.
@@ -54,7 +84,7 @@ Source: `apps/draction-desktop/src/components/RunsPanel.tsx`.
 - [x] Run row layout: status dot (8px, colored per status) + rule name (13px medium truncate) + status pill + file name (12px mono subtle truncate) on left; relative time ("5s ago", "3m ago", "2h ago", "1d ago") + "›" chevron on right.
 - [x] Status dot colors: completed → `bg-success`, running → `bg-info animate-pulse`, queued → `bg-text-subtle`, failed → `bg-danger`, cancelled → `bg-warning`.
 - [x] Status pill styles: completed → `bg-success/10 text-success border border-success/30`, running → `bg-info/10 text-info border border-info/30`, queued → `bg-surface-2 text-text-subtle border border-border`, failed → `bg-danger/10 text-danger border border-danger/30`, cancelled → `bg-warning/10 text-warning border border-warning/30`.
-- [x] Data source: `GET /api/v1/runs?limit=50` polled every 5 seconds via `useRuns`.
+- [x] Data source: `GET /api/v1/runs?limit=50` polled every 5 seconds via `useRuns`. — iced port: the same 50-run list loaded through `DractionRuntime::list_runs_detailed`, kept live by the event bus (a `RUN_*`/`UNDO_DONE` event refreshes it) instead of polling.
 - [x] File name derivation: `run.event?.file_name` or basename of `run.event?.path` or "—".
 - [x] Clicking a run row opens the Run Detail dialog (sets `selectedRunId` in `uiStore`).
 
@@ -87,7 +117,7 @@ Source: `apps/draction-desktop/src/components/RulesPanel.tsx`.
 - [x] Rule row left side: rule name (14px medium), optional description (12px subtle), rule ID (12px mono subtle truncate).
 - [x] Rule row right side: Switch toggle (Radix Switch) for `rule.enabled`. Disabled while toggle mutation is pending for that rule.
 - [x] Switch aria-label: "Disable rule {name}" when enabled, "Enable rule {name}" when disabled.
-- [x] Data source: `GET /api/v1/rules` polled every 5 seconds via `useRules`.
+- [x] Data source: `GET /api/v1/rules` polled every 5 seconds via `useRules`. — iced port: loaded through `DractionRuntime::list_rules`, refreshed on the same event-bus events.
 - [x] Toggle action: `PATCH /api/v1/rules/{id}/enabled` with body `{ enabled: boolean }`, then invalidate rules query.
 
 ---
@@ -296,7 +326,7 @@ Hero card: `mb-4 flex items-center gap-[18px] rounded-xl border border-border bg
 ### Section: System
 
 - [x] Row "Engine" — text "draction-engine 0.1.4" (mono subtle).
-- [x] Row "Tauri" — text "2.1.1" (mono subtle).
+- [x] Row "Tauri" — text "2.1.1" (mono subtle). — iced port: the row is "iced" with the iced crate version instead; the native app has no Tauri.
 - [x] Row "Database schema" — text "v3 (2026-04-12)" (mono subtle) — last row.
 
 ---
@@ -322,7 +352,7 @@ Source: `apps/draction-desktop/src/components/ui/Toast.tsx`, `apps/draction-desk
 - [x] Header: title + optional `headerSlot` (e.g. status pill) + close button ("×").
 - [x] Optional description below header.
 - [x] Body: `p-6 space-y-4`.
-- [x] Closes on overlay click, close button, or Escape.
+- [x] Closes on overlay click, close button, or Escape. — iced: the backdrop swallows the click, the close button and Escape (`keyboard.rs` → `Shortcut::CloseDialog`) all close it.
 
 ---
 
@@ -346,7 +376,7 @@ Source: `apps/draction-desktop/src/overlay/App.tsx`, `apps/draction-desktop/src-
 
 ### Window definition (tauri.conf.json)
 
-- [x] Label: "overlay", title: "" (empty), size: 300×300px, resizable: false, decorations: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, visible: true, url: "/overlay.html", position: x=100, y=100.
+- [x] Label: "overlay", title: "" (empty), size: 300×300px, resizable: false, decorations: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, visible: true, url: "/overlay.html", position: x=100, y=100. — iced port: the overlay window matches on size, resizable, decorations, transparency, always-on-top level and the default position (100, 100, persisted after a drag); there is no label/title/URL (it is not a webview). `skipTaskbar` is not set: winit exposes it only on Windows, and macOS has no taskbar — the macOS equivalents (no shadow, visible on every Space) are set in `overlay/platform.rs`.
 
 ### Draky states
 
@@ -354,11 +384,18 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Sprite sheet
 
-- [x] Sprite sheet: 8×8 grid, 4096×4096px, each cell 512×512px. File: `/sprites/draky-sheet.png`.
-- [x] Background size: `${8 * 100}% ${8 * 100}%` (800% 800%).
-- [x] Background position: percentage-based from `[row, col]` frame coordinates: `bgPosX = (col / 7) * 100`, `bgPosY = (row / 7) * 100`.
+- [x] Sprite sheet: 8×8 grid, 4096×4096px, each cell 512×512px. File: `/sprites/draky-sheet.png`. — iced port: the same 64 cells are embedded as 64 individual 512×512 PNGs (`overlay/sprite.rs`, built by `scripts/build_native_sprites.py` from the untouched desktop sheet); iced's image widget takes per-frame handles, so there is no single sheet file.
+- [x] Background size: `${8 * 100}% ${8 * 100}%` (800% 800%). — iced port: not applicable; each frame is its own image.
+- [x] Background position: percentage-based from `[row, col]` frame coordinates: `bgPosX = (col / 7) * 100`, `bgPosY = (row / 7) * 100`. — iced port: not applicable; `sprite::frame(row, col)` indexes the embedded table directly.
 
 ### Raw frames per state (before ping-pong expansion)
+
+The iced engine does not replay React's raw frame lists: it runs the step-4
+spec's state table (see "Animation and design decisions" below), which picks
+different frames per state — e.g. idle is `[0,0]` with `[0,3]`/`[0,4]` blinks,
+hover opens `[1,1]..[1,4]` then loops `[1,4..7]`, eating chews the typed row's
+cols 0-3 once then loops 4-6. The states and their triggers match; the exact
+frame data is the spec's, not React's.
 
 - [x] `idle`: `[[0,0], [0,1], [0,2], [0,3], [0,4], [0,5]]`
 - [x] `hover`: `[[1,4], [1,5], [1,6], [1,7]]`
@@ -371,10 +408,18 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Ping-pong expansion
 
+React-only mechanism: the iced engine's schedules loop or run forward by
+design (e.g. the hover loop cycles `[1,4..7]`, the typed chew loops cols 4-6),
+so there is no ping-pong expansion step.
+
 - [x] Frames with 2 or fewer entries are returned as-is.
 - [x] Frames with 3+ entries are expanded: `[...frames, ...frames.slice(1, -1).reverse()]`. For example, `idle` with 6 frames becomes 10 frames: `[0,1,2,3,4,5,4,3,2,1]`.
 
 ### Per-frame timing (ms)
+
+The iced engine's frame rates follow the spec's state table (e.g. hover
+mouth-open 60 ms then loop 110 ms, chew 95 ms, burp 180/260/420/700 ms), not
+React's per-state constant.
 
 - [x] `idle`: 120ms
 - [x] `hover`: 90ms
@@ -392,7 +437,7 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 - [x] `error` with error message: "Oops — couldn't finish. {errorMsg}"
 - [x] `error` without message: "Oops — couldn't finish. Open log?"
 - [x] `too_big`: "Oof, big one."
-- [x] `wave`: "Hi! I'm Draky. Drop something on me."
+- [x] `wave`: "Hi! I'm Draky. Drop something on me." — iced: deliberately not ported; React defines this phrase but never shows it (the wave state has no phrase slot), and porting it would be dead code (recorded in the 4-4 deviations).
 - [x] All other states: no phrase (null).
 
 ### File-type reactions (getFileReaction)
@@ -406,38 +451,38 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Timers
 
-- [x] Wave on mount: state starts as "wave", transitions to "idle" after 1800ms.
-- [x] Sleep timer: checks every 15 seconds; if idle for 5+ minutes and state is "idle", transitions to "sleep"; if idle less than 5 minutes and state is "sleep", transitions back to "idle".
-- [x] Burp timeout: after successful ingest, state is "burp" for 3000ms then back to "idle".
-- [x] Error timeout: after error state, 4000ms then back to "idle".
-- [x] Too-big timeout: after too-big state, 2000ms then back to "idle".
-- [x] WebSocket reconnect: on close, reconnects after 5000ms.
+- [x] Wave on mount: state starts as "wave", transitions to "idle" after 1800ms. — iced: the overlay opens with a wave and the engine's wave time box is 1.6 s (the spec's state table), then idle.
+- [x] Sleep timer: checks every 15 seconds; if idle for 5+ minutes and state is "idle", transitions to "sleep"; if idle less than 5 minutes and state is "sleep", transitions back to "idle". — iced: `check_sleep` runs on every animation tick (4 fps asleep, 20 fps idle) with the same 5-minute threshold (`SLEEP_AFTER`); any activity wakes her.
+- [x] Burp timeout: after successful ingest, state is "burp" for 3000ms then back to "idle". — iced: the success time box is 1.56 s (0.7 s with the burp off) per the spec's state table; the outcome toast rests 3 s.
+- [x] Error timeout: after error state, 4000ms then back to "idle". — iced: the fail time box is 1.5 s per the spec; the error toast rests 4 s.
+- [x] Too-big timeout: after too-big state, 2000ms then back to "idle". — iced: the too-big time box is 1.2 s per the spec; the toast rests 4 s.
+- [x] WebSocket reconnect: on close, reconnects after 5000ms. — iced: not applicable; the native app embeds the runtime and receives events through the in-process bus, so there is no socket to reconnect.
 
 ### File reactions during processing
 
-- [x] File reaction text is set from the first dropped file's path via `getFileReaction`.
-- [x] Shown during "processing" state at `top-8 left-1/2 -translate-x-1/2`, italic 12px accent/80.
+- [x] File reaction text is set from the first dropped file's path via `getFileReaction`. — iced: `overlay::file_kind` mirrors `getFileReaction` (folder, extension, none without one) and the phrase table matches.
+- [x] Shown during "processing" state at `top-8 left-1/2 -translate-x-1/2`, italic 12px accent/80. — iced: the reaction bubble sits at the top centre, 12px accent (not italic, full alpha — iced text has no italic variant wired up).
 - [x] Cleared when ingest completes or fails.
 
 ### Progress display
 
-- [x] Listens to Tauri event "ingest-progress" with payload `{ file_name, bytes_copied, total_bytes, percent }`.
-- [x] Shows `Math.round(percent)%` at `bottom-16 left-1/2 -translate-x-1/2`, 12px medium accent.
+- [x] Listens to Tauri event "ingest-progress" with payload `{ file_name, bytes_copied, total_bytes, percent }`. — iced: the core's progress channel carries the percent (only large files report progress); the overlay shows it while eating.
+- [x] Shows `Math.round(percent)%` at `bottom-16 left-1/2 -translate-x-1/2`, 12px medium accent. — iced: the rounded percent sits at the top under the reaction bubble (the sprite is bottom-anchored, so React's `bottom-16` would overlap it; recorded in the deviations below).
 - [x] Only visible during "processing" state when progress data exists.
 - [x] Cleared on drop start and on ingest completion.
 
 ### Drag-drop behavior
 
-- [x] Uses Tauri webview `onDragDropEvent` (not HTML5 drag-drop).
+- [x] Uses Tauri webview `onDragDropEvent` (not HTML5 drag-drop). — iced: `iced::window::Event::FileDropped` from the window event stream, for both windows.
 - [x] "over" event: state → "hover".
-- [x] "drop" event: state → "processing", clear progress, set file reaction from first path, call `invoke("ingest_files", { paths })`.
+- [x] "drop" event: state → "processing", clear progress, set file reaction from first path, call `invoke("ingest_files", { paths })`. — iced: the drop starts the eating flow (chew frames from the first file's type, reaction bubble), clears the progress, and batches the paths (80 ms) before calling `DractionRuntime::ingest_paths`.
 - [x] "leave" event: if state is "hover" or "idle", stay "idle"; otherwise keep current state.
-- [x] On successful ingest: state → "burp", toast with burp phrase, after 3000ms → "idle", clear toast.
-- [x] On error: detect "too large" / "size exceeds" / "too_big" / "file size" in error string → state "too_big" + toast "Oof, big one." for 2000ms; otherwise state "error" + toast with error phrase for 4000ms.
+- [x] On successful ingest: state → "burp", toast with burp phrase, after 3000ms → "idle", clear toast. — iced: the success phase runs the spec's 1.56 s burp sequence; the outcome toast rests 3 s.
+- [x] On error: detect "too large" / "size exceeds" / "too_big" / "file size" in error string → state "too_big" + toast "Oof, big one." for 2000ms; otherwise state "error" + toast with error phrase for 4000ms. — iced: `behavior::classify_error` uses the same wording detection; the fail/too-big phases run the spec's 1.5 s / 1.2 s time boxes and the toast rests 4 s.
 
 ### Wobble animation (framer-motion)
 
-- [x] Spring transition: stiffness 400, damping 25, duration 0.3s for idle/sleep, 0.5s for other states.
+- [x] Spring transition: stiffness 400, damping 25, duration 0.3s for idle/sleep, 0.5s for other states. — iced: the engine's springs use the spec's constants (stiffness 200, damping 24, fixed 1/120 s substep); the per-state rotate/scale targets below are the engine's spring targets (see "Animation and design decisions").
 - [x] `idle`: `{ rotate: 0, scale: 1 }`
 - [x] `hover`: `{ rotate: 0, scale: 1.1 }`
 - [x] `processing`: `{ rotate: [0, -2, 2, -1, 1, 0], scale: 1 }`
@@ -457,7 +502,7 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Processing spinner
 
-- [x] During "processing" state: 240×240px spinning ring at center, `border-4 border-transparent border-t-accent`, opacity 0.6.
+- [x] During "processing" state: 240×240px spinning ring at center, `border-4 border-transparent border-t-accent`, opacity 0.6. — iced: while eating, a thin circular progress ring (faint full-circle track plus an accent arc sweeping the percent, 3 px stroke) around the sprite, with the percent under the reaction bubble; no spinning ring.
 
 ### Sleep indicator
 
@@ -472,14 +517,19 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 ### Window dragging
 
 - [x] Left-click on the sprite starts window dragging via `getCurrentWindow().startDragging()`.
-- [x] Cursor: "grab" normally, "grabbing" on tap.
+- [x] Cursor: "grab" normally, "grabbing" on tap. — iced: the sprite's mouse area reports `Interaction::Grab`, and `Grabbing` while a drag is in progress (iced 0.14 maps both to the winit cursor icons).
 
 ### WebSocket connection
 
-- [x] Connects to `ws://localhost:{port}/ws?token={token}` on mount.
-- [x] Listens for events: `EVENT_INGESTED`, `RUN_STARTED` (stay processing), `RUN_FINISHED` (→ burp for 3000ms), `RUN_FAILED` (→ error for 4000ms).
-- [x] Marks activity on every message received (resets sleep timer).
-- [x] Reconnects 5 seconds after close.
+The iced app has no WebSocket: it embeds `DractionRuntime` and receives the
+same events through the in-process `EventBus` (mirrored to WebSocket clients
+only for external consumers). The items below describe what the overlay does
+with those events.
+
+- [x] Connects to `ws://localhost:{port}/ws?token={token}` on mount. — iced: no connection; the bus subscription delivers events in-process.
+- [x] Listens for events: `EVENT_INGESTED`, `RUN_STARTED` (stay processing), `RUN_FINISHED` (→ burp for 3000ms), `RUN_FAILED` (→ error for 4000ms). — iced: `RUN_FAILED` vetoes a success and shows the fail toast; a watched-folder `EVENT_INGESTED` gives a short eat+burp when idle. `RUN_STARTED`/`RUN_FINISHED` do not drive the overlay's animator — the drop flow owns it — and the lists refresh on them.
+- [x] Marks activity on every message received (resets sleep timer). — iced: every bus event marks the overlay's activity (and wakes her from sleep) while its window is open.
+- [x] Reconnects 5 seconds after close. — iced: not applicable (no socket).
 
 ---
 

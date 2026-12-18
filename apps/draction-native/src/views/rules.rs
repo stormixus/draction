@@ -6,7 +6,7 @@ use iced::{Alignment, Fill};
 
 use crate::app::{Message, RuleToggle};
 use crate::i18n::{Locale, tr};
-use crate::theme::{Tokens, radii, spacing, type_scale};
+use crate::theme::{Tokens, spacing, type_scale};
 use crate::widgets::{El, card, scroll, switch};
 
 /// The display state of the rules pane.
@@ -41,7 +41,11 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesView<'a>) -> El<'a> {
     let mut body = column![].spacing(spacing::SM).width(Fill);
 
     if let Some(error) = state.error {
-        body = body.push(error_banner(tokens, state.locale, error));
+        body = body.push(super::error_banner(
+            tokens,
+            tr(state.locale, "Failed to load rules:"),
+            error,
+        ));
     }
 
     if state.rules.is_empty() && state.error.is_none() {
@@ -95,19 +99,4 @@ fn rule_row<'a>(tokens: &'a Tokens, state: RulesView<'a>, rule: &'a RuleSummary)
     .width(Fill);
 
     card::list_row(tokens, content.into())
-}
-
-/// The danger banner above the list.
-fn error_banner<'a>(tokens: &'a Tokens, locale: Locale, error: &str) -> El<'a> {
-    let content = row![
-        text(tr(locale, "Failed to load rules:"))
-            .size(type_scale::SM)
-            .color(tokens.palette.danger),
-        text(error.to_string())
-            .size(type_scale::SM)
-            .color(tokens.palette.danger),
-    ]
-    .spacing(radii::XS);
-
-    card::banner(tokens, tokens.palette.danger, content.into())
 }

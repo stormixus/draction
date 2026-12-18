@@ -14,14 +14,10 @@
 //! The window paints no background of its own; the transparent theme (see
 //! `main::theme`) lets the desktop show through.
 
-use std::f32::consts::PI;
 use std::time::Duration;
 
-use iced::widget::canvas::path::arc::Elliptical;
-use iced::widget::canvas::path::Arc;
-use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{Space, Stack, button, canvas, column, container, image, mouse_area, text};
-use iced::{Color, ContentFit, Fill, Padding, Radians, Vector};
+use iced::{Color, ContentFit, Fill, Padding};
 
 use crate::app::{App, Message, draky_scale};
 use crate::overlay::anim::{self, Pose};
@@ -32,6 +28,7 @@ use crate::theme::{Tokens, type_scale};
 use crate::widgets::draction_sprite;
 use crate::widgets::El;
 
+use super::view_canvas::{Glow, ProgressRing};
 /// The sprite's base size in logical pixels at `draky_size` medium. The window
 /// is [`BASE_SIZE`] wide; the sprite leaves headroom above the feet.
 const SPRITE_BASE: f32 = 240.0;
@@ -62,9 +59,21 @@ pub fn view(state: &App) -> El<'_> {
         ));
     }
 
-    // The sprite is the drag surface: a left press drags the window.
+    // The sprite is the drag surface: a left press drags the window. The
+    // cursor follows the React sprite: "grab" normally, "grabbing" while a
+    // drag is in progress.
+    let sprite_interaction = if state.overlay.dragging {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    };
     let sprite = overlay_sprite(&pose, SPRITE_BASE * scale, window);
-    layers.push(mouse_area(sprite).on_press(Message::OverlayPressed).into());
+    layers.push(
+        mouse_area(sprite)
+            .interaction(sprite_interaction)
+            .on_press(Message::OverlayPressed)
+            .into(),
+    );
 
     // The sleep "z Z" float: rises 18 px and fades over 2.4 s, repeating.
     if !reduce_motion && state.overlay.state() == anim::State::Sleep {
@@ -324,142 +333,6 @@ pub fn anim_cell(
         layers.push(sleep_float_layer(phase, cell));
     }
     Stack::with_children(layers).into()
-}
-
-/// The state glow: a flattened radial ellipse behind the feet. iced 0.14 has
-/// no radial gradient fill and no `Path::ellipse`, so the falloff is built from
-/// [`GLOW_RINGS`] stacked ellipses (via the canvas builder) whose alphas
-/// accumulate to `GLOW_MAX_ALPHA * intensity * (1 - t^2)`, where `t` is the
-/// normalised elliptical radius. The ellipse is sized to stay strictly inside
-/// the window on every side, so the glow fades to nothing before the edges and
-/// never ends in a hard line at the bottom.
-struct Glow {
-    /// The engine's glow channel, 0..1.
-    intensity: f32,
-    /// Accent or danger, by state.
-    color: Color,
-}
-
-/// The glow's peak alpha at full intensity, per the spec (0.35 max).
-const GLOW_MAX_ALPHA: f32 = 0.35;
-/// The number of stacked ellipses the radial falloff is built from.
-const GLOW_RINGS: usize = 12;
-/// The glow ellipse's horizontal radius, as a fraction of the window width.
-const GLOW_RX: f32 = 0.42;
-/// The glow ellipse's vertical radius, as a fraction of the window height.
-/// Flattened (much smaller than [`GLOW_RX`]) so it reads as a ground glow.
-const GLOW_RY: f32 = 0.18;
-/// The glow ellipse's centre height, as a fraction of the window height. Chosen
-/// so `centre + GLOW_RY < 1`: the bottom of the ellipse stays inside the window.
-const GLOW_CY: f32 = 0.78;
-
-impl iced::widget::canvas::Program<Message> for Glow {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: iced::Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<iced::widget::canvas::Geometry<iced::Renderer>> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let width = bounds.size().width;
-        let height = bounds.size().height;
-        // Behind the feet: the sprite is bottom-anchored, so the feet sit near
-        // the window's bottom edge. The ellipse is flattened and lifted so its
-        // whole extent (centre +/- radius) stays inside the window.
-        let center = iced::Point::new(width / 2.0, height * GLOW_CY);
-        let rx = width * GLOW_RX;
-        let ry = height * GLOW_RY;
-        let max_alpha = GLOW_MAX_ALPHA * self.intensity.clamp(0.0, 1.0);
-
-        // Largest ellipse first; each fill adds its share of the falloff so the
-        // accumulated alpha at normalised radius t is `max_alpha * (1 - t^2)`.
-        for ring in (0..GLOW_RINGS).rev() {
-            let inner = (ring + 1) as f32 / GLOW_RINGS as f32;
-            let outer = (ring + 2) as f32 / GLOW_RINGS as f32;
-            let delta = max_alpha * (outer * outer - inner * inner);
-            if delta <= 0.0 {
-                continue;
-            }
-            let path = Path::new(|builder| {
-                builder.ellipse(Elliptical {
-                    center,
-                    radii: Vector::new(rx * inner, ry * inner),
-                    rotation: Radians(0.0),
-                    start_angle: Radians(0.0),
-                    end_angle: Radians(2.0 * PI),
-                });
-            });
-            frame.fill(&path, self.color.scale_alpha(delta));
-        }
-
-        vec![frame.into_geometry()]
-    }
-}
-
-/// The thin circular progress ring drawn around Draky while she eats: a faint
-/// full-circle track plus an accent arc sweeping `percent` of the way round,
-/// starting at the top.
-struct ProgressRing {
-    /// Percent done, or `None` for the track alone (small files report no
-    /// progress).
-    percent: Option<f64>,
-    /// The faint full-circle track.
-    track: Color,
-    /// The accent progress arc.
-    accent: Color,
-    /// Stroke width in logical pixels.
-    width: f32,
-    /// Ring radius in logical pixels.
-    radius: f32,
-}
-
-impl iced::widget::canvas::Program<Message> for ProgressRing {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: iced::Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<iced::widget::canvas::Geometry<iced::Renderer>> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let center = frame.center();
-
-        // The track: a faint full circle.
-        frame.stroke(
-            &Path::circle(center, self.radius),
-            Stroke::default()
-                .with_color(self.track)
-                .with_width(self.width),
-        );
-
-        // The progress arc, from the top clockwise.
-        if let Some(percent) = self.percent {
-            let sweep = 2.0 * PI * (percent as f32 / 100.0).clamp(0.0, 1.0);
-            let arc = Path::new(|builder| {
-                builder.arc(Arc {
-                    center,
-                    radius: self.radius,
-                    start_angle: Radians(-PI / 2.0),
-                    end_angle: Radians(-PI / 2.0 + sweep),
-                });
-            });
-            frame.stroke(
-                &arc,
-                Stroke::default()
-                    .with_color(self.accent)
-                    .with_width(self.width),
-            );
-        }
-
-        vec![frame.into_geometry()]
-    }
 }
 
 #[cfg(test)]

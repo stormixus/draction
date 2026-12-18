@@ -72,7 +72,11 @@ pub fn view<'a>(tokens: &'a Tokens, state: RunsView<'a>) -> El<'a> {
     let mut body = column![].spacing(spacing::SM).width(Fill);
 
     if let Some(error) = state.error {
-        body = body.push(error_banner(tokens, state.locale, error));
+        body = body.push(super::error_banner(
+            tokens,
+            tr(state.locale, "Failed to load runs:"),
+            error,
+        ));
     }
 
     if state.loading && state.runs.is_empty() {
@@ -289,20 +293,6 @@ fn run_row<'a>(tokens: &'a Tokens, state: RunsView<'a>, run: &RunDetail) -> El<'
         .interaction(iced::mouse::Interaction::Pointer);
 
     row_element.into()
-}
-/// The danger banner above the list.
-fn error_banner<'a>(tokens: &'a Tokens, locale: Locale, error: &'a str) -> El<'a> {
-    let content = row![
-        text(tr(locale, "Failed to load runs:"))
-            .size(type_scale::SM)
-            .color(tokens.palette.danger),
-        text(error.to_string())
-            .size(type_scale::SM)
-            .color(tokens.palette.danger),
-    ]
-    .spacing(radii::XS);
-
-    card::banner(tokens, tokens.palette.danger, content.into())
 }
 
 /// The centered loading/empty box.

@@ -2,7 +2,7 @@
 //!
 //! iced has no portal, so the modal is a `stack!` layer: an opaque backdrop
 //! that swallows clicks, then the centered card. Escape is handled by the
-//! keyboard subscription in `app.rs`.
+//! keyboard subscription (`keyboard.rs` maps it to `Shortcut::CloseDialog`).
 
 use iced::widget::{
     Column, Space, column, container, mouse_area, row, stack, text,

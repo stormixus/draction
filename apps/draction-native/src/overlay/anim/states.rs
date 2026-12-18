@@ -12,11 +12,8 @@ use std::f32::consts::PI;
 
 /// The Draky animation states from the step-4 spec.
 ///
-/// The binary's settings previews drive [`State::Idle`] and [`State::Wave`];
-/// the remaining variants are exercised by the engine's unit tests and will
-/// drive the overlay window in a later sub-step. They are part of the engine's
-/// state set, so the binary build allows the ones it does not construct yet.
-#[allow(dead_code)]
+/// The settings previews drive [`State::Idle`] and [`State::Wave`]; the
+/// overlay window drives the rest through its drop behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum State {
     /// Breathing, blinking, occasional idle acts.
@@ -41,10 +38,7 @@ pub enum State {
 /// The file type that picks the chew frames when `draky_file_type_munch` is on.
 ///
 /// [`FileKind::Other`] is the engine default; the typed variants are produced
-/// by the overlay's drop handler (a later sub-step) and exercised by the
-/// engine's tests, so the binary build allows the ones it does not construct
-/// yet.
-#[allow(dead_code)]
+/// by the overlay's drop handler (`overlay::file_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileKind {
     /// A folder (sheet row 2).

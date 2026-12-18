@@ -73,24 +73,8 @@ pub fn view<'a>(tokens: &'a Tokens, state: DrakyView<'a>) -> El<'a> {
 /// wave/reset buttons. `mb-6 flex gap-[18px] rounded-xl border border-border p-[18px]`.
 fn hero<'a>(tokens: &'a Tokens, locale: Locale, pose: Pose) -> El<'a> {
     // The animated sprite replaces the static mark; the frame keeps its tinted
-    // box and centers the sprite. `center_x`/`center_y` would overwrite the
-    // fixed box with `Fill`, so align keeps the 168px box.
-    let frame = container(draction_sprite::pose_sprite(&pose, SPRITE_SIZE))
-        .width(SPRITE_BOX)
-        .height(SPRITE_BOX)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .style(move |_| iced::widget::container::Style {
-            background: Some(Background::Color(tokens.palette.tint(
-                tokens.palette.draky,
-                0.12,
-            ))),
-            border: Border {
-                radius: 14.0.into(),
-                ..Border::default()
-            },
-            ..iced::widget::container::Style::default()
-        });
+    // box and centers the sprite.
+    let frame = draction_sprite::hero_frame(tokens, &pose, SPRITE_SIZE, SPRITE_BOX);
 
     let heading = row![
         text("Draky")

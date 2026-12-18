@@ -2,6 +2,7 @@
 //! opens the main window.
 
 mod app;
+mod app_message;
 #[cfg(test)]
 mod app_tests;
 mod app_update;
@@ -17,7 +18,9 @@ mod overlay;
 mod platform;
 mod shell;
 mod snapshot;
+mod snapshot_gif;
 mod snapshot_seed;
+mod snapshot_shots;
 mod snapshot_sheet;
 mod theme;
 mod tray;

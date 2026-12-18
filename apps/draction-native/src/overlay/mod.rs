@@ -2,7 +2,9 @@
 //!
 //! `anim` is the pure animation engine (no iced types); `sprite` is the embedded
 //! frame table; `platform` holds the macOS window tweaks; `position` persists
-//! the window position and works out corner snapping; `view` draws the overlay.
+//! the window position and works out corner snapping; `view` draws the overlay;
+//! `drop` and `drag` hold the `Overlay` methods for the drop behavior and the
+//! window dragging.
 //!
 //! [`Overlay`] is the window's state: the Draky animation plus the position,
 //! drag, double-click and sleep bookkeeping the window needs, and the drop
@@ -19,11 +21,37 @@ pub mod preview;
 pub mod sprite;
 pub mod view;
 
+// The `Overlay` methods, grouped: the drop-behavior glue and the window-drag
+// bookkeeping live in child modules (they reach the private fields from here).
+mod drag;
+mod drop;
+mod view_canvas;
+
 use std::time::{Duration, Instant};
 
 use anim::{Animator, Config, FileKind, Pose, State, static_pose};
-use behavior::{DropFlow, Personality, Phase};
-use crate::i18n::Locale;
+use behavior::{DropFlow, Phase};
+
+/// An in-flight corner-snap animation: glide from `from` to `to`, starting at
+/// `started`. The position is a pure function of the elapsed time, so a dropped
+/// `Moved` event never stalls it.
+struct Snap {
+    from: [f32; 2],
+    to: [f32; 2],
+    started: Instant,
+}
+
+/// An outcome toast waiting for the eating minimum to elapse. The verdict is
+/// held by the flow until 900 ms of eating have passed; the toast is held here
+/// and shown at the same moment, so it lands with the burp/shake rather than
+/// over the reaction bubble.
+struct PendingToast {
+    verdict: behavior::Verdict,
+    personality: behavior::Personality,
+    locale: crate::i18n::Locale,
+    toast_on_success: bool,
+    toast_on_failure: bool,
+}
 
 /// The overlay's RNG seed, so the blink and idle-act timing is reproducible.
 /// The pose sampler (`poses`) uses the same seed, so the contact sheet shows
@@ -48,15 +76,6 @@ pub const SETTLE_DELAY: Duration = Duration::from_millis(250);
 pub const TICK_ACTIVE: Duration = Duration::from_millis(16);
 pub const TICK_IDLE: Duration = Duration::from_millis(50);
 pub const TICK_SLEEP: Duration = Duration::from_millis(250);
-
-/// An in-flight corner-snap animation: glide from `from` to `to`, starting at
-/// `started`. The position is a pure function of the elapsed time, so a dropped
-/// `Moved` event never stalls it.
-struct Snap {
-    from: [f32; 2],
-    to: [f32; 2],
-    started: Instant,
-}
 
 /// The ingest progress shown while Draky eats: the percent done. Only large
 /// files report progress (the core's threshold), so this is `None` for small
@@ -84,18 +103,6 @@ pub struct OverlayToast {
 
 /// The toast entrance duration, per the spec ("a soft fade+rise 180 ms").
 pub const TOAST_ENTRANCE: Duration = Duration::from_millis(180);
-
-/// An outcome toast waiting for the eating minimum to elapse. The verdict is
-/// held by the flow until 900 ms of eating have passed; the toast is held here
-/// and shown at the same moment, so it lands with the burp/shake rather than
-/// over the reaction bubble.
-struct PendingToast {
-    verdict: behavior::Verdict,
-    personality: Personality,
-    locale: Locale,
-    toast_on_success: bool,
-    toast_on_failure: bool,
-}
 
 /// The overlay window's state.
 pub struct Overlay {
@@ -233,155 +240,6 @@ impl Overlay {
         }
     }
 
-    /// A drop started on the overlay: begin eating, pick the chew frames from
-    /// the first file's type and show its reaction bubble. Returns the
-    /// generation the ingest must carry.
-    pub fn drop_started(&mut self, first: &std::path::Path, is_dir: bool, personality: Personality, locale: Locale) -> u64 {
-        let now = self.started.elapsed();
-        let generation = self.flow.drop(now);
-        self.sync_phase(now);
-
-        let kind = file_kind(first, is_dir);
-        self.animator.set_eating_file(kind.unwrap_or(anim::FileKind::Other));
-        self.progress = None;
-        self.toast = None;
-        self.pending_toast = None;
-        self.bubble = phrases::phrase(personality, locale, phrases::PhraseContext::Reaction(kind));
-        generation
-    }
-
-    /// An ingest progress update arrived for the current drop.
-    pub fn ingest_progress(&mut self, percent: f64) {
-        self.progress = Some(OverlayProgress { percent });
-    }
-
-    /// The ingest result for `generation` arrived: feed the flow and, when it
-    /// is the current drop, show the outcome toast.
-    pub fn ingest_finished(
-        &mut self,
-        generation: u64,
-        verdict: behavior::Verdict,
-        personality: Personality,
-        locale: Locale,
-        toast_on_success: bool,
-        toast_on_failure: bool,
-    ) {
-        let now = self.started.elapsed();
-        // A stale generation (an interrupted drop) changes nothing.
-        if generation != self.flow.generation() {
-            return;
-        }
-        self.flow.verdict(generation, verdict.clone(), now);
-        self.sync_phase(now);
-
-        // The toast waits for the phase to actually leave eating; while the
-        // verdict is held the reaction bubble is still on screen, so the toast
-        // is held too and shown by `tick` when the eating minimum passes.
-        if self.flow.phase() == Phase::Eating {
-            self.pending_toast = Some(PendingToast {
-                verdict,
-                personality,
-                locale,
-                toast_on_success,
-                toast_on_failure,
-            });
-            return;
-        }
-        self.progress = None;
-        self.bubble = None;
-        self.show_outcome_toast(&verdict, personality, locale, toast_on_success, toast_on_failure);
-    }
-
-    /// A `RUN_FAILED` from the event bus: override the phase and, when it is a
-    /// failure, show the fail toast.
-    pub fn run_failed(&mut self, personality: Personality, locale: Locale, toast_on_failure: bool) {
-        let now = self.started.elapsed();
-        self.flow.run_failed();
-        self.sync_phase(now);
-        // The override replaces whatever outcome was pending.
-        self.pending_toast = None;
-        if self.flow.phase() == Phase::Fail && toast_on_failure {
-            self.progress = None;
-            self.bubble = None;
-            self.push_toast(
-                phrases::phrase(personality, locale, phrases::PhraseContext::Failed { message: None }),
-                false,
-                true,
-            );
-        }
-    }
-
-    /// A watched-folder ingest: a short eat+burp, no toast.
-    pub fn watched_ingest(&mut self) {
-        let now = self.started.elapsed();
-        self.flow.watched_ingest(now);
-        self.sync_phase(now);
-    }
-
-    /// Build and push the outcome toast for a verdict, honouring the two
-    /// settings toggles and the personality.
-    fn show_outcome_toast(
-        &mut self,
-        verdict: &behavior::Verdict,
-        personality: Personality,
-        locale: Locale,
-        toast_on_success: bool,
-        toast_on_failure: bool,
-    ) {
-        let context = match verdict {
-            behavior::Verdict::Success { files } => {
-                if !toast_on_success {
-                    return;
-                }
-                phrases::PhraseContext::Success { files: *files }
-            }
-            behavior::Verdict::TooBig => {
-                if !toast_on_failure {
-                    return;
-                }
-                phrases::PhraseContext::TooBig
-            }
-            behavior::Verdict::Partial { .. } | behavior::Verdict::Failed { .. } => {
-                if !toast_on_failure {
-                    return;
-                }
-                phrases::PhraseContext::Failed {
-                    message: verdict_message(verdict),
-                }
-            }
-        };
-        let success = matches!(verdict, behavior::Verdict::Success { .. });
-        let error_link = !success;
-        self.push_toast(
-            phrases::phrase(personality, locale, context),
-            success,
-            error_link,
-        );
-    }
-
-    /// Push a toast bubble, or clear it when the phrase is `None` (silent).
-    fn push_toast(&mut self, text: Option<String>, success: bool, error_link: bool) {
-        let Some(text) = text else {
-            self.toast = None;
-            return;
-        };
-        let now = Instant::now();
-        // React holds the success toast 3 s, the error toast 4 s and the
-        // too-big toast 2 s; the error/too-big share the 4 s window here.
-        let duration = if success {
-            Duration::from_secs(3)
-        } else {
-            Duration::from_secs(4)
-        };
-        self.toast = Some(OverlayToast {
-            text,
-            success,
-            error_link,
-            created: now,
-            expires_at: now + duration,
-        });
-    }
-
     /// The pose to render: the animated one, or the static key frame when
     /// `reduce_motion` is on (the tick subscription is off then).
     pub fn display_pose(&self, reduce_motion: bool) -> Pose {
@@ -468,88 +326,6 @@ impl Overlay {
             self.animator.set_state(State::Sleep, now);
         }
     }
-
-    /// Whether a left press at `now` is a double click (two presses within
-    /// 300 ms). Records the press either way.
-    pub fn register_press(&mut self, now: Instant) -> bool {
-        let double = self
-            .last_press
-            .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(300));
-        self.last_press = Some(now);
-        double
-    }
-
-    /// Record the monitor the window is on, for the clamp and the snap.
-    pub fn set_monitor_size(&mut self, size: Option<[f32; 2]>) {
-        self.monitor_size = size;
-    }
-
-    /// The monitor size, if it has arrived.
-    pub fn monitor_size(&self) -> Option<[f32; 2]> {
-        self.monitor_size
-    }
-
-    /// A left press started a window drag: moves now count towards the settle
-    /// check.
-    pub fn begin_drag(&mut self) {
-        self.dragging = true;
-    }
-
-    /// Record a window move. Only moves during a drag count: the `Moved` event
-    /// a window emits when it first opens is ignored, and so are the moves of
-    /// the snap animation (which is time-based, not drag-based).
-    pub fn record_move(&mut self, position: [f32; 2]) {
-        if !self.dragging {
-            return;
-        }
-        self.position = Some(position);
-        if self.snap.is_none() {
-            self.move_pending = true;
-            self.last_move = Instant::now();
-        }
-    }
-
-    /// Whether the drag has been still long enough to settle.
-    pub fn settle_due(&self) -> bool {
-        self.move_pending && self.last_move.elapsed() >= SETTLE_DELAY
-    }
-
-    /// Begin a corner-snap animation from the current position to `to`.
-    pub fn start_snap(&mut self, to: [f32; 2]) {
-        if let Some(from) = self.position {
-            self.snap = Some(Snap {
-                from,
-                to,
-                started: Instant::now(),
-            });
-        }
-    }
-
-    /// Advance the snap animation, returning the position to move to. `None`
-    /// when no snap runs or it has finished (the caller then persists).
-    pub fn snap_step(&mut self) -> Option<[f32; 2]> {
-        let snap = self.snap.as_ref()?;
-        // Copy the fields out so the borrow of `self.snap` ends before the
-        // assignment below.
-        let from = snap.from;
-        let to = snap.to;
-        let started = snap.started;
-
-        let elapsed = started.elapsed();
-        let position = position::snap_position(from, to, elapsed);
-        if elapsed >= position::SNAP_DURATION {
-            self.snap = None;
-            self.position = Some(to);
-        } else {
-            self.position = Some(position);
-        }
-        Some(position)
-    }
-
-    /// Whether a corner-snap animation is running.
-    pub fn snapping(&self) -> bool {
-        self.snap.is_some()
-    }
 }
 
 /// The file type that picks the chew frames and the reaction phrase, mirroring
@@ -566,13 +342,4 @@ pub fn file_kind(path: &std::path::Path, is_dir: bool) -> Option<FileKind> {
         "ppt" | "pptx" => FileKind::Ppt,
         _ => FileKind::Other,
     })
-}
-
-/// The message a failure verdict carries, for the fail phrase. A partial
-/// verdict has no message of its own, so it falls back to the generic line.
-fn verdict_message(verdict: &behavior::Verdict) -> Option<String> {
-    match verdict {
-        behavior::Verdict::Failed { message } => message.clone(),
-        _ => None,
-    }
 }
