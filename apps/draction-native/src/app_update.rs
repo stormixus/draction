@@ -475,6 +475,27 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             task
         }
 
+        Message::BusError(message) => {
+            // A configuration error from the core (the inbox-location
+            // fallback); the toast stack shows it like any other failure,
+            // honouring the failure-toast toggle.
+            let toast_on_failure = state
+                .settings
+                .as_ref()
+                .map(|s| s.toast_on_failure)
+                .unwrap_or(true);
+            if toast_on_failure {
+                state.push_toast(
+                    message,
+                    None,
+                    ToastTone::Error,
+                    Duration::from_millis(6000),
+                    None,
+                );
+            }
+            iced::Task::none()
+        }
+
         Message::BusLagged => {
             // Missed events mean the list may be stale; reload from the source.
             state.refresh()

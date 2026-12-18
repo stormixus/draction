@@ -125,7 +125,7 @@ Pane header: title "Inbox", subtitle "Where dropped files land before workflows 
 
 ### Section: Inbox folder
 
-- [x] Row "Location" — editable Input (mono, width 260) — field `inbox_location` — hint "Files are organized by date inside this folder."
+- [x] Row "Location" — editable Input (mono, width 260) — field `inbox_location` — hint "Files are organized by date inside this folder." — the iced port (6-2) makes the field real: the ingest root is the expanded location, with a fallback to `<base>/Inbox` and an error toast when it is unusable.
 - [x] Row "On drop" — segmented toggle (Move / Copy) — field `delete_source_after_ingest` (true = Move, false = Copy) — React hint: "'Move' takes the original off your desktop. 'Copy' leaves it." The iced port (4-0) makes the hint dynamic: with Move selected it says "The original is deleted after the copy is verified." (ko: "사본이 검증된 후 원본을 삭제합니다."), because the core ingest deletes the source only after the copy's hash matches. — Move pill: `bg-accent text-accent-fg font-semibold` when active; Copy pill: same when active.
 - [x] Row "Conflict resolution" — Select — field `conflict_resolution` — options: `"append_timestamp"` → "Append timestamp", `"rename"` → "Rename with counter", `"overwrite"` → "Overwrite", `"skip"` → "Skip" — hint "When a file with the same name already exists."
 - [x] Row "Date subfolders" — Switch — field `date_subfolders` — hint "Group ingested files into YYYY-MM-DD folders." — last row.
@@ -150,14 +150,14 @@ Pane header: title "Rules behavior", subtitle "How Draction picks and runs rules
 
 ### Section: Matching
 
-- [x] Row "Match policy" — Select — field `match_policy` — options: `"first_match"` → "First-match wins", `"all_matches"` → "All matches" — hint "v0.1 runs the first matching rule only."
-- [x] Row "Concurrency" — Select — field `concurrency` (Number) — options: `"1"` → "Serial (1 worker)", `"2"` → "Parallel (2 workers)", `"4"` → "Parallel (4 workers)" — hint "Files are processed one at a time in v0.1."
+- [x] Row "Match policy" — Select — field `match_policy` — options: `"first_match"` → "First-match wins", `"all_matches"` → "All matches" — hint "v0.1 runs the first matching rule only." — the iced port (6-2) makes the field real (`all_matches` runs every matching rule); the iced hint is "Choose how many matching rules run for each file." (ko "파일마다 몇 개의 매칭 규칙을 실행할지 선택합니다.").
+- [x] Row "Concurrency" — Select — field `concurrency` (Number) — options: `"1"` → "Serial (1 worker)", `"2"` → "Parallel (2 workers)", `"4"` → "Parallel (4 workers)" — hint "Files are processed one at a time in v0.1." — the iced port (6-2) makes the field real (the ingest semaphore, clamped 1..=8); the iced hint is "How many files are processed at the same time." (ko "한 번에 몇 개의 파일을 처리할지 정합니다.").
 - [x] Row "Unmatched files" — Select — field `unmatched_files_policy` — options: `"keep_inbox"` → "Keep in Inbox", `"flag_only"` → "Flag only", `"archive"` → "Archive" — hint "Files that don't match any rule." — last row.
 
 ### Section: Workflow execution
 
 - [x] Row "On node failure" — Select — field `node_failure_policy` — options: `"fail_fast"` → "Fail-fast (default)", `"continue"` → "Continue workflow" — hint "Stop workflow at the first failed node."
-- [x] Row "Auto retry" — Switch — field `auto_retry` — hint "Manually retry from the Runs panel."
+- [x] Row "Auto retry" — Switch — field `auto_retry` — hint "Manually retry from the Runs panel." — the iced port (6-2) makes the field real (a failed run is retried once after 2 s); the iced hint is "Retry a failed run once, automatically." (ko "실패한 실행을 자동으로 한 번 다시 시도합니다.").
 - [x] Row "Keep partial artifacts" — Switch — field `keep_partial_artifacts` — hint "Files produced before the failure are preserved." — last row.
 
 ### Section: Notifications
@@ -672,11 +672,15 @@ The iced shell reads these directly (step 3-6), even though `crates/` still does
 
 ### Acted on by the core ingest (no chip)
 
-`DractionRuntime::ingest_paths` in `crates/draction-app-core/src/lib.rs` reads these, so the iced app shows them without a chip. They were listed as inert until 4-0 corrected the list:
+`DractionRuntime::ingest_paths` in `crates/draction-app-core/src/lib.rs` reads these, so the iced app shows them without a chip. They were listed as inert until 4-0 corrected the list; step 6-2 added the last four:
 
 - [x] `delete_source_after_ingest` — when true, the source is removed only after the inbox copy's sha256 matches the source's (a verified move).
 - [x] `conflict_resolution` — `Conflict::parse` picks the destination naming (append timestamp / rename / overwrite / skip).
-- [x] `date_subfolders` — `draction_inbox::ingest::resolve_inbox_dir` appends a `YYYY-MM-DD` subfolder when true.
+- [x] `date_subfolders` — the ingest appends a `YYYY-MM-DD` subfolder when true (`crates/draction-app-core/src/ingest.rs::inbox_dir`).
+- [x] `inbox_location` (6-2) — the ingest root replaces the hardcoded `<base>/Inbox`: expanded with `expand_path`, must be absolute after expansion, created when missing. An invalid or unwritable location falls back to `<base>/Inbox` and emits an `INBOX_LOCATION_FALLBACK` error event the iced UI shows as a toast.
+- [x] `match_policy` (6-2) — `first_match` runs the first matching rule as before; `all_matches` runs every matching enabled rule in order, one run row each, and after a rule moved the file the next rule works on the new path (`crates/draction-app-core/src/ingest.rs::run_matched_rules`).
+- [x] `concurrency` (6-2) — sizes the ingest semaphore, clamped to 1..=8, instead of the hardcoded 4. The default 1 is serial; this is the one default whose behaviour changed.
+- [x] `auto_retry` (6-2) — a failed run is retried once after 2 s; the retry is never retried again.
 
 ### Acted on by the Draky overlay (no chip)
 
@@ -698,12 +702,9 @@ The overlay window (step 4-3) and its drop behavior (step 4-4) read these, so th
 
 Every row editing one of these carries the chip; `INERT_FIELDS` is the single source of truth:
 
-- [x] `inbox_location` — ingest path is hardcoded to `{base_dir}/Inbox` in `crates/draction-app-core/src/lib.rs`.
 - [x] `inbox_size_limit_gb` — validated in the API handler; no runtime enforcement.
 - [x] `auto_archive_days` — no code reads it.
-- [x] `match_policy` — the engine always uses `match_first_rule`.
-- [x] `concurrency` — ingest uses a hardcoded semaphore of 4.
-- [x] `unmatched_files_policy`, `node_failure_policy`, `auto_retry`, `keep_partial_artifacts` — no engine code reads them.
+- [x] `unmatched_files_policy`, `node_failure_policy`, `keep_partial_artifacts` — no engine code reads them.
 - [x] `notification_sound` — the shell plays no sound.
 - [x] `api_bind_address` — the API server binds hardcoded in `draction-api`.
 - [x] `openclaw_auto_suggest_rules`, `openclaw_send_file_metadata` — no code reads them.

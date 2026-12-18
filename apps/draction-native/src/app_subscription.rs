@@ -299,7 +299,22 @@ fn event_bus_subscription(runtime: &DractionRuntime) -> iced::Subscription<Messa
                         .and_then(|t| t.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    Some((Message::BusEvent(event_type), Some(receiver)))
+                    // The inbox-location fallback carries a user-facing
+                    // message; the toast stack shows it instead of a bare
+                    // refresh trigger.
+                    let message = if event_type == draction_app_core::ingest::INBOX_FALLBACK_EVENT {
+                        Message::BusError(
+                            envelope
+                                .payload
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("The Inbox location is not usable.")
+                                .to_string(),
+                        )
+                    } else {
+                        Message::BusEvent(event_type)
+                    };
+                    Some((message, Some(receiver)))
                 }
                 // Missed events mean the list may be stale; reload rather than
                 // render a list the bus has moved past.

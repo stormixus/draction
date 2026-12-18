@@ -372,6 +372,33 @@ mod tests {
         assert_eq!(task.units(), 0);
     }
 
+    /// Step 6-2: the inbox-location fallback error event shows as an error
+    /// toast, and the failure-toast toggle suppresses it when off.
+    #[test]
+    fn a_bus_error_event_toasts_and_honours_the_failure_toggle() {
+        let mut state = App::default();
+        let task = update(
+            &mut state,
+            Message::BusError(
+                "Inbox location 'x' is not writable; using /Inbox instead".to_string(),
+            ),
+        );
+        assert_eq!(task.units(), 0);
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].tone, ToastTone::Error);
+        assert!(state.toasts[0].title.contains("not writable"));
+
+        let mut state = App {
+            settings: Some(Settings {
+                toast_on_failure: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let _ = update(&mut state, Message::BusError("boom".to_string()));
+        assert!(state.toasts.is_empty(), "the toggle must suppress the toast");
+    }
+
     #[test]
     fn a_lagged_bus_forces_a_reload() {
         let mut state = App::default();

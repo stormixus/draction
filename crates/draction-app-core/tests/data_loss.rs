@@ -179,3 +179,54 @@ async fn twenty_same_named_files_in_one_ingest_all_survive_to_documents() {
     let moved = read_tree(&documents);
     assert_eq!(moved.len(), 20, "all 20 files must be in Documents");
 }
+
+/// Step 6-2: the same 20-same-name batch through a custom `inbox_location`.
+#[tokio::test]
+async fn twenty_same_named_files_with_a_custom_inbox_location_all_survive() {
+    let (_dir, runtime) = fresh_runtime("twenty-same-name-custom").await;
+
+    let custom = tempfile::TempDir::with_prefix("draction-custom-inbox").unwrap();
+    let custom_inbox = custom.path().join("inbox");
+
+    set_settings(
+        &runtime,
+        serde_json::json!({
+            "inbox_location": custom_inbox.to_string_lossy(),
+            "conflict_resolution": "overwrite",
+            "delete_source_after_ingest": true,
+        }),
+    );
+
+    let mut source_dirs = Vec::new();
+    let mut paths = Vec::new();
+    for i in 0..20u32 {
+        let dir = tempfile::TempDir::with_prefix(format!("draction-src-{i}")).unwrap();
+        let file = dir.path().join("same-name.txt");
+        std::fs::write(&file, format!("content-{i:02}").as_bytes()).unwrap();
+        paths.push(file);
+        source_dirs.push(dir);
+    }
+
+    let results = runtime.ingest_paths(paths, None).await.unwrap();
+    assert_eq!(results.len(), 20, "every file must be ingested");
+    drop(source_dirs);
+
+    // Every distinct content must exist exactly once under the base dir.
+    let mut found = std::collections::BTreeMap::<Vec<u8>, usize>::new();
+    for (_, bytes) in read_tree(&runtime.base_dir) {
+        *found.entry(bytes).or_insert(0) += 1;
+    }
+    for i in 0..20u32 {
+        let content = format!("content-{i:02}").into_bytes();
+        assert_eq!(
+            found.get(&content).copied().unwrap_or(0),
+            1,
+            "content {i:02} must exist exactly once"
+        );
+    }
+
+    // The default rules moved every text file into Documents.
+    let documents = runtime.expand_path("~/Draction/Documents");
+    let moved = read_tree(&documents);
+    assert_eq!(moved.len(), 20, "all 20 files must be in Documents");
+}

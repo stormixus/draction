@@ -4,18 +4,17 @@ use draction_api::state::AppState;
 use draction_db::DractionDb;
 use draction_domain::ids;
 use draction_domain::settings::Settings;
-use draction_engine::rule_engine::{self, EvalCtx};
 use draction_events::{Envelope, EventBus};
 use draction_inbox::ingest::Conflict;
 use draction_inbox::undo::{UndoEntry, UndoStack};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+pub mod ingest;
 pub mod rules;
 pub mod runs;
 pub mod settings_ops;
@@ -237,10 +236,10 @@ impl DractionRuntime {
     ) -> Result<Vec<IngestResult>> {
         let settings = self.load_settings().await?;
         let conflict = Conflict::parse(&settings.conflict_resolution);
-        let inbox = draction_inbox::ingest::resolve_inbox_dir(
-            &self.base_dir,
-            settings.date_subfolders,
-        );
+        // The configured inbox location replaces the hardcoded `<base>/Inbox`
+        // root; an unusable location falls back to it with an error event.
+        let inbox_root = ingest::resolve_inbox_root(self, &settings).await;
+        let inbox = ingest::inbox_dir(&inbox_root, settings.date_subfolders);
 
         let mut all_files = Vec::new();
         for path in paths {
@@ -258,7 +257,9 @@ impl DractionRuntime {
         use tokio::task::JoinSet;
 
         let mut join_set: JoinSet<anyhow::Result<IngestResult>> = JoinSet::new();
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(ingest::concurrency_limit(
+            &settings,
+        )));
 
         for src in all_files {
             let runtime = self.clone();
@@ -333,8 +334,8 @@ async fn ingest_one(
     // A file dropped from the Inbox can resolve to itself: source and dest are
     // the same file. Copying onto itself truncates it, and delete-source then
     // removes it. Detect this before reserving anything and keep the file.
-    let inbox_path = draction_inbox::ingest::resolve_inbox_dir(&runtime.base_dir, settings.date_subfolders);
-    let preferred_dest = inbox_path.join(&original_name);
+    // `inbox` is the resolved destination directory (custom location included).
+    let preferred_dest = inbox.join(&original_name);
     if same_file(src, &preferred_dest).await? {
         tracing::info!(path = %src.display(), "Source and destination are the same file; keeping it in place");
         let sha256 = draction_inbox::file_ops::compute_sha256(src).await?;
@@ -444,7 +445,9 @@ async fn ingest_one(
         }),
     });
 
-    let action_desc = run_matched_rule(runtime, &event_id, &original_name, &ext, size, &dest).await;
+    let action_desc =
+        ingest::run_matched_rules(runtime, &event_id, &original_name, &ext, size, &dest, settings)
+            .await;
 
     Ok(IngestResult {
         original: original_name,
@@ -453,34 +456,6 @@ async fn ingest_one(
         sha256,
         action: action_desc,
     })
-}
-
-async fn run_matched_rule(
-    runtime: &DractionRuntime,
-    event_id: &str,
-    original_name: &str,
-    ext: &str,
-    size: u64,
-    dest: &Path,
-) -> Option<String> {
-    let rules = store::ensure_rules(&runtime.base_dir).await.ok()?;
-    let workflows = store::ensure_workflows(&runtime.base_dir).await.ok()?;
-
-    let eval_ctx = build_eval_ctx(original_name, ext, size);
-    let Some(rule) = rule_engine::match_first_rule(&rules, &eval_ctx) else {
-        return Some("No matching rule - kept in Inbox".to_string());
-    };
-
-    let Some(workflow) = workflows.iter().find(|wf| wf.id == rule.then.workflow_id) else {
-        return Some(format!("Workflow not found: {}", rule.then.workflow_id));
-    };
-
-    let outcome = runtime
-        .execute_run(&ids::new_run_id(), event_id, rule, workflow, dest)
-        .await
-        .ok()?;
-
-    outcome.action
 }
 
 fn reject_oversized(
@@ -548,14 +523,6 @@ async fn collect_files(path: &Path) -> Result<Vec<PathBuf>> {
     }
 
     Ok(files)
-}
-
-fn build_eval_ctx(name: &str, ext: &str, size: u64) -> EvalCtx {
-    let mut ctx: EvalCtx = HashMap::new();
-    ctx.insert("name".to_string(), json!(name));
-    ctx.insert("ext".to_string(), json!(ext));
-    ctx.insert("size_bytes".to_string(), json!(size));
-    ctx
 }
 
 /// True when `a` and `b` refer to the same file (canonicalized).

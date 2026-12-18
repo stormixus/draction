@@ -67,7 +67,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesBehaviorView<'a>) -> El<'a> {
             settings::row_with_label(
                 tokens,
                 row_label(tokens, locale, "match_policy", "Match policy"),
-                Some(tr(locale, "v0.1 runs the first matching rule only.")),
+                Some(tr(locale, "Choose how many matching rules run for each file.")),
                 false,
                 string_select(
                     tokens,
@@ -80,7 +80,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesBehaviorView<'a>) -> El<'a> {
             settings::row_with_label(
                 tokens,
                 row_label(tokens, locale, "concurrency", "Concurrency"),
-                Some(tr(locale, "Files are processed one at a time in v0.1.")),
+                Some(tr(locale, "How many files are processed at the same time.")),
                 false,
                 number_select(
                     tokens,
@@ -131,7 +131,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesBehaviorView<'a>) -> El<'a> {
                 tokens,
                 locale,
                 row_label(tokens, locale, "auto_retry", "Auto retry"),
-                Some("Manually retry from the Runs panel."),
+                Some("Retry a failed run once, automatically."),
                 settings.auto_retry,
                 SettingsField::AutoRetry,
                 false,

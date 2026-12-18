@@ -28,28 +28,27 @@ use crate::widgets::{El, pill, settings, switch};
 /// `undo_history_depth` (Inbox) and `log_level` (Advanced) all change the
 /// running app (step 3-6). `delete_source_after_ingest`, `conflict_resolution`
 /// and `date_subfolders` are applied by the core ingest
-/// (`crates/draction-app-core/src/lib.rs`). The eight `draky_*` fields, the two
-/// toast toggles and `show_draky_on_launch` act on the overlay window and its
-/// drop behavior (steps 4-3/4-4), and `reduce_motion` now has an animated
-/// surface to act on. `launch_at_login` writes or removes the macOS LaunchAgent
-/// and `run_minimized` controls the main window at start and on toggle (step
-/// 5-3). `max_file_size_mb` is read by ingest but has no iced control.
-/// `openclaw_paired` and `pairing_code` have no row of their own: the status
-/// chip and the disabled pairing button with its "Pairing is not available yet"
-/// hint already tell the truth.
+/// (`crates/draction-app-core/src/lib.rs`), and step 6-2 added `inbox_location`
+/// (the ingest root, with a fallback and an error event), `match_policy`,
+/// `concurrency` and `auto_retry` (`crates/draction-app-core/src/ingest.rs`).
+/// The eight `draky_*` fields, the two toast toggles and `show_draky_on_launch`
+/// act on the overlay window and its drop behavior (steps 4-3/4-4), and
+/// `reduce_motion` now has an animated surface to act on. `launch_at_login`
+/// writes or removes the macOS LaunchAgent and `run_minimized` controls the
+/// main window at start and on toggle (step 5-3). `max_file_size_mb` is read by
+/// ingest but has no iced control. `openclaw_paired` and `pairing_code` have no
+/// row of their own: the status chip and the disabled pairing button with its
+/// "Pairing is not available yet" hint already tell the truth.
 pub const INERT_FIELDS: &[&str] = &[
-    // Inbox — everything except the undo limits and the three fields the
-    // core ingest applies.
-    "inbox_location",
+    // Inbox — everything except the undo limits and the fields the core
+    // ingest applies.
     "inbox_size_limit_gb",
     "auto_archive_days",
     // Rules behavior — the engine ignores all of it except the two toast
-    // toggles, which the overlay and the main window now honour.
-    "match_policy",
-    "concurrency",
+    // toggles, which the overlay and the main window now honour, and the
+    // four fields the core ingest applies (step 6-2).
     "unmatched_files_policy",
     "node_failure_policy",
-    "auto_retry",
     "keep_partial_artifacts",
     "notification_sound",
     // Connections — the API bind and the bridge are fixed.
@@ -294,16 +293,22 @@ mod tests {
         }
     }
 
-    /// The three Inbox fields the core ingest applies must not carry the
-    /// "Not active yet" chip: `ingest` reads `conflict_resolution` and
-    /// `date_subfolders`, and `delete_source_after_ingest` turns the ingest
-    /// into a verified move (`crates/draction-app-core/src/lib.rs`).
+    /// The Inbox and Rules behavior fields the core ingest applies must not
+    /// carry the "Not active yet" chip: `ingest` reads `conflict_resolution`
+    /// and `date_subfolders`, `delete_source_after_ingest` turns the ingest
+    /// into a verified move (`crates/draction-app-core/src/lib.rs`), and step
+    /// 6-2 added `inbox_location`, `match_policy`, `concurrency` and
+    /// `auto_retry` (`crates/draction-app-core/src/ingest.rs`).
     #[test]
     fn the_ingest_fields_are_not_inert() {
         for field in [
             "delete_source_after_ingest",
             "conflict_resolution",
             "date_subfolders",
+            "inbox_location",
+            "match_policy",
+            "concurrency",
+            "auto_retry",
         ] {
             assert!(!is_inert(field), "{field} is applied by the core ingest");
         }
@@ -338,12 +343,17 @@ mod tests {
             // Window behavior and the login item (step 5-3).
             "launch_at_login",
             "run_minimized",
+            // The core ingest (step 6-2).
+            "inbox_location",
+            "match_policy",
+            "concurrency",
+            "auto_retry",
         ] {
             assert!(!is_inert(field), "{field} has a real effect");
         }
         for field in [
-            "inbox_location",
-            "match_policy",
+            "inbox_size_limit_gb",
+            "unmatched_files_policy",
             "api_bind_address",
             "allowed_path_scopes",
             "log_retention_days",

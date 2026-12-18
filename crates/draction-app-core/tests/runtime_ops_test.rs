@@ -1,5 +1,7 @@
 use draction_app_core::DractionRuntime;
+use draction_domain::rule::{Condition, Op, Rule, ThenAction};
 use draction_domain::settings::Settings;
+use draction_domain::workflow::{Workflow, WorkflowNode};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use tempfile::TempDir;
@@ -492,4 +494,364 @@ async fn delete_source_requires_matching_hash() {
     runtime.undo_event(&entry.event_id).await.unwrap();
     assert!(src.exists());
     assert_eq!(std::fs::read(&src).unwrap(), b"same bytes");
+}
+
+/// Step 6-2: append a rule that also matches `.txt` files and moves them to
+/// `<base>/Custom`, plus its workflow. Call after bootstrap has seeded the
+/// defaults.
+fn add_txt_to_custom_rule(base: &Path) {
+    let mut rules: Vec<Rule> =
+        serde_json::from_str(&std::fs::read_to_string(base.join("rules.json")).unwrap())
+            .unwrap();
+    rules.push(Rule {
+        id: "rule_txt_to_custom".to_string(),
+        name: "TXT -> Custom".to_string(),
+        enabled: true,
+        order_index: 3,
+        when: Condition::Predicate {
+            field: "ext".to_string(),
+            op: Op::In,
+            value: serde_json::json!(["txt"]),
+        },
+        then: ThenAction {
+            workflow_id: "wf_move_to_custom".to_string(),
+        },
+    });
+    std::fs::write(
+        base.join("rules.json"),
+        serde_json::to_string_pretty(&rules).unwrap(),
+    )
+    .unwrap();
+
+    let mut workflows: Vec<Workflow> =
+        serde_json::from_str(&std::fs::read_to_string(base.join("workflows.json")).unwrap())
+            .unwrap();
+    workflows.push(Workflow {
+        id: "wf_move_to_custom".to_string(),
+        name: "Move to Custom".to_string(),
+        nodes: vec![WorkflowNode {
+            id: "n1".to_string(),
+            node_type: "move".to_string(),
+            params: serde_json::json!({ "dest": base.join("Custom").to_string_lossy() }),
+        }],
+        edges: vec![],
+    });
+    std::fs::write(
+        base.join("workflows.json"),
+        serde_json::to_string_pretty(&workflows).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Wait until `rx` yields an `INBOX_LOCATION_FALLBACK` envelope; returns its
+/// message. Panics when the event never arrives.
+async fn await_inbox_fallback(
+    rx: &mut tokio::sync::broadcast::Receiver<draction_events::Envelope>,
+) -> String {
+    for _ in 0..8 {
+        match rx.recv().await {
+            Ok(envelope) if envelope.payload["type"].as_str() == Some("INBOX_LOCATION_FALLBACK") => {
+                return envelope.payload["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    panic!("the INBOX_LOCATION_FALLBACK event was never emitted");
+}
+
+/// Step 6-2: a custom `inbox_location` receives the files, with and without
+/// date subfolders.
+#[tokio::test]
+async fn custom_inbox_location_receives_the_files() {
+    for date_subfolders in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().to_path_buf();
+        let custom = TempDir::new().unwrap();
+        let custom_inbox = custom.path().join("my-inbox");
+
+        let settings = settings_with(|s| {
+            s.inbox_location = custom_inbox.to_string_lossy().to_string();
+            s.date_subfolders = date_subfolders;
+        });
+        settings.save(&base).await.unwrap();
+
+        let runtime = runtime_in(&tmp).await;
+
+        let src_dir = TempDir::new().unwrap();
+        // `.xyz` matches no default rule, so the file stays in the inbox.
+        let src = src_dir.path().join("note.xyz");
+        write_file(&src, "hello");
+
+        let results = runtime.ingest_paths(vec![src], None).await.unwrap();
+        assert_eq!(results.len(), 1);
+
+        let mut expected = custom_inbox.clone();
+        if date_subfolders {
+            expected = expected.join(chrono::Utc::now().format("%Y-%m-%d").to_string());
+        }
+        expected = expected.join("note.xyz");
+        assert_eq!(results[0].inbox_path, expected.to_string_lossy());
+        assert!(expected.exists(), "the file must land in the custom location");
+        assert!(
+            !base.join("Inbox").join("note.xyz").exists(),
+            "the default location must not be used"
+        );
+    }
+}
+
+/// Step 6-2: a relative `inbox_location` is not absolute after expansion, so
+/// the ingest falls back to `<base>/Inbox` and emits an error event.
+#[tokio::test]
+async fn relative_inbox_location_falls_back_with_an_error_event() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+
+    let settings = settings_with(|s| {
+        s.inbox_location = "relative/inbox".to_string();
+        s.date_subfolders = false;
+    });
+    settings.save(&base).await.unwrap();
+
+    let runtime = runtime_in(&tmp).await;
+    let mut rx = runtime.subscribe();
+
+    let src_dir = TempDir::new().unwrap();
+    let src = src_dir.path().join("note.xyz");
+    write_file(&src, "hello");
+
+    runtime.ingest_paths(vec![src], None).await.unwrap();
+
+    assert!(
+        base.join("Inbox").join("note.xyz").exists(),
+        "the file must land in the fallback inbox"
+    );
+    let message = await_inbox_fallback(&mut rx).await;
+    assert!(
+        message.contains("not an absolute path"),
+        "the event message must explain the reason: {message}"
+    );
+}
+
+/// Step 6-2: an `inbox_location` that cannot be created (its parent is a
+/// regular file) falls back with an error event.
+#[tokio::test]
+async fn uncreatable_inbox_location_falls_back_with_an_error_event() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+
+    // A regular file where a directory would have to be.
+    let blocker = tmp.path().join("blocker");
+    write_file(&blocker, "not a directory");
+
+    let settings = settings_with(|s| {
+        s.inbox_location = blocker.join("Inbox").to_string_lossy().to_string();
+        s.date_subfolders = false;
+    });
+    settings.save(&base).await.unwrap();
+
+    let runtime = runtime_in(&tmp).await;
+    let mut rx = runtime.subscribe();
+
+    let src_dir = TempDir::new().unwrap();
+    let src = src_dir.path().join("note.xyz");
+    write_file(&src, "hello");
+
+    runtime.ingest_paths(vec![src], None).await.unwrap();
+
+    assert!(base.join("Inbox").join("note.xyz").exists());
+    let message = await_inbox_fallback(&mut rx).await;
+    assert!(
+        message.contains("could not be created"),
+        "the event message must explain the reason: {message}"
+    );
+}
+
+/// Step 6-2: an existing but read-only `inbox_location` falls back with an
+/// error event.
+#[cfg(unix)]
+#[tokio::test]
+async fn unwritable_inbox_location_falls_back_with_an_error_event() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+    let locked = tmp.path().join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+
+    let settings = settings_with(|s| {
+        s.inbox_location = locked.to_string_lossy().to_string();
+        s.date_subfolders = false;
+    });
+    settings.save(&base).await.unwrap();
+
+    let runtime = runtime_in(&tmp).await;
+    let mut rx = runtime.subscribe();
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let src_dir = TempDir::new().unwrap();
+    let src = src_dir.path().join("note.xyz");
+    write_file(&src, "hello");
+
+    runtime.ingest_paths(vec![src], None).await.unwrap();
+
+    // Restore the permissions so the temp dir can be cleaned up.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(base.join("Inbox").join("note.xyz").exists());
+    let message = await_inbox_fallback(&mut rx).await;
+    assert!(
+        message.contains("not writable"),
+        "the event message must explain the reason: {message}"
+    );
+}
+
+/// Step 6-2: undo still works when the files went through a custom inbox.
+#[tokio::test]
+async fn undo_works_with_a_custom_inbox_location() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+    let custom = TempDir::new().unwrap();
+    let custom_inbox = custom.path().join("my-inbox");
+
+    let settings = settings_with(|s| {
+        s.inbox_location = custom_inbox.to_string_lossy().to_string();
+        s.date_subfolders = false;
+    });
+    settings.save(&base).await.unwrap();
+
+    let runtime = runtime_in(&tmp).await;
+
+    let src_dir = TempDir::new().unwrap();
+    let src = src_dir.path().join("undo_me.txt");
+    write_file(&src, "to be undone");
+
+    runtime.ingest_paths(vec![src.clone()], None).await.unwrap();
+
+    // The documents rule moved the file from the custom inbox to Documents.
+    let moved = base.join("Documents").join("undo_me.txt");
+    assert!(moved.exists(), "the move node must have relocated the file");
+
+    let undo = runtime
+        .undo_event(&runtime.latest_undo().unwrap().event_id)
+        .await
+        .unwrap();
+
+    assert!(!moved.exists(), "undo must delete the moved copy");
+    assert!(!undo.restored);
+    assert_eq!(undo.path, moved.to_string_lossy());
+    assert!(src.exists(), "the user's original must survive undo");
+}
+
+/// Step 6-2: `all_matches` runs every matching enabled rule in order, one run
+/// row each; after the first rule moved the file, the second works on the new
+/// path. `first_match` (the default) runs only the first.
+#[tokio::test]
+async fn match_policy_controls_how_many_rules_run() {
+    for (policy, expected_runs) in [("first_match", 1usize), ("all_matches", 2)] {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().to_path_buf();
+
+        let runtime = runtime_in(&tmp).await;
+        add_txt_to_custom_rule(&base);
+
+        let settings = settings_with(|s| s.match_policy = policy.to_string());
+        settings.save(&base).await.unwrap();
+
+        let src_dir = TempDir::new().unwrap();
+        let src = src_dir.path().join("chain.txt");
+        write_file(&src, "chain");
+
+        runtime.ingest_paths(vec![src], None).await.unwrap();
+
+        let runs = runtime.list_runs(10, 0).unwrap();
+        assert_eq!(
+            runs.len(),
+            expected_runs,
+            "{policy} must produce {expected_runs} run row(s)"
+        );
+        assert!(
+            runs.iter().all(|r| r.status == "completed"),
+            "{policy}: every run must complete"
+        );
+
+        if expected_runs == 1 {
+            assert!(base.join("Documents").join("chain.txt").exists());
+        } else {
+            // The second rule received the path the first rule moved the file
+            // to; had it seen the stale inbox path it would have failed.
+            assert!(base.join("Custom").join("chain.txt").exists());
+            assert!(!base.join("Documents").join("chain.txt").exists());
+        }
+    }
+}
+
+/// Step 6-2: a failed run is retried once after 2 s when `auto_retry` is on;
+/// the retry itself is never retried again.
+#[tokio::test]
+async fn auto_retry_retries_a_failed_run_once() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+
+    let runtime = runtime_in(&tmp).await;
+    break_documents_workflow(&base);
+
+    let settings = settings_with(|s| s.auto_retry = true);
+    settings.save(&base).await.unwrap();
+
+    let src_dir = TempDir::new().unwrap();
+    let src = src_dir.path().join("retry_me.txt");
+    write_file(&src, "x");
+
+    runtime.ingest_paths(vec![src], None).await.unwrap();
+
+    let runs = runtime.list_runs(10, 0).unwrap();
+    assert_eq!(runs.len(), 1, "the first run must have failed");
+    assert_eq!(runs[0].status, "failed");
+
+    // After the 2 s delay the retry fired: a second run row. The workflow is
+    // still broken, so the retry failed too.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let runs = runtime.list_runs(10, 0).unwrap();
+    assert_eq!(runs.len(), 2, "the failed run must be retried once");
+
+    // The retry must not trigger another retry.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let runs = runtime.list_runs(10, 0).unwrap();
+    assert_eq!(runs.len(), 2, "the retry must not be retried again");
+}
+
+/// Step 6-2: the `concurrency` setting sizes the ingest semaphore; a batch
+/// still ingests completely with a non-default value.
+#[tokio::test]
+async fn concurrency_setting_lets_a_batch_ingest() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_path_buf();
+
+    let settings = settings_with(|s| {
+        s.concurrency = 3;
+        s.date_subfolders = false;
+    });
+    settings.save(&base).await.unwrap();
+
+    let runtime = runtime_in(&tmp).await;
+
+    let mut paths = Vec::new();
+    let dirs: Vec<TempDir> = (0..5)
+        .map(|i| {
+            let dir = TempDir::new().unwrap();
+            let file = dir.path().join(format!("f{i}.xyz"));
+            write_file(&file, "x");
+            paths.push(file);
+            dir
+        })
+        .collect();
+
+    let results = runtime.ingest_paths(paths, None).await.unwrap();
+    assert_eq!(results.len(), 5, "every file must be ingested");
+    drop(dirs);
 }

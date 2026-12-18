@@ -491,6 +491,9 @@ pub enum Message {
     IngestProgress(u64, f64),
     /// The event bus produced something worth refreshing for.
     BusEvent(String),
+    /// An error event from the bus carries a user-facing message (the
+    /// inbox-location fallback); the toast stack shows it.
+    BusError(String),
     /// The event bus lagged and dropped messages.
     BusLagged,
     /// The drop batch window elapsed; ingest what arrived.

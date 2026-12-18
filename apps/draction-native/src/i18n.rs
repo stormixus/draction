@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 288] = [
+const KO: [(&str, &str); 291] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -482,6 +482,22 @@ const KO: [(&str, &str); 288] = [
     ("queued", "대기 중"),
     ("cancelled", "취소됨"),
     ("unknown", "알 수 없음"),
+    // Rules behavior hints (step 6-2): the core ingest now applies
+    // `match_policy`, `concurrency` and `auto_retry`, so the React hints that
+    // said "v0.1 runs the first matching rule only" and friends are replaced
+    // with hints that describe the real behaviour.
+    (
+        "Choose how many matching rules run for each file.",
+        "파일마다 몇 개의 매칭 규칙을 실행할지 선택합니다.",
+    ),
+    (
+        "How many files are processed at the same time.",
+        "한 번에 몇 개의 파일을 처리할지 정합니다.",
+    ),
+    (
+        "Retry a failed run once, automatically.",
+        "실패한 실행을 자동으로 한 번 다시 시도합니다.",
+    ),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -743,9 +759,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 63 iced-only additions.
+        // 225 entries in index.ts, plus the 66 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 63);
+        assert_eq!(KO.len(), TS_TABLE.len() + 66);
     }
 
     #[test]
@@ -819,6 +835,9 @@ mod tests {
             "25 events",
             "The original is deleted after the copy is verified.",
             "Launch at login could not be changed",
+            "Choose how many matching rules run for each file.",
+            "How many files are processed at the same time.",
+            "Retry a failed run once, automatically.",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),

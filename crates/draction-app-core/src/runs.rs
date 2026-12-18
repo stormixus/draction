@@ -18,6 +18,11 @@ pub struct RunOutcome {
     pub run_id: Option<String>,
     pub rule_id: Option<String>,
     pub action: Option<String>,
+    /// True when the workflow failed; the run row is `failed`.
+    pub failed: bool,
+    /// The file's final location after the run, when a node reported one
+    /// (a move or rename node). `None` on failure.
+    pub final_path: Option<String>,
 }
 
 /// Summary view of a run plus the file and rule names behind it.
@@ -145,10 +150,11 @@ impl DractionRuntime {
                 )?;
 
                 // A move node relocated the file; keep undo aimed at the new path.
-                if let Some(final_path) = last_artifact_path(&artifacts)
+                let final_path = last_artifact_path(&artifacts);
+                if let Some(path) = final_path.as_deref()
                     && let Ok(mut stack) = self.undo_stack.lock()
                 {
-                    stack.update_dst(event_id, &final_path);
+                    stack.update_dst(event_id, path);
                 }
 
                 self.event_bus.emit(Envelope {
@@ -168,6 +174,8 @@ impl DractionRuntime {
                     run_id: Some(run_id.to_string()),
                     rule_id: Some(rule.id.clone()),
                     action: Some(summary),
+                    failed: false,
+                    final_path,
                 })
             }
             Err(error) => {
@@ -203,6 +211,8 @@ impl DractionRuntime {
                     run_id: Some(run_id.to_string()),
                     rule_id: Some(rule.id.clone()),
                     action: Some(format!("{} failed: {}", rule.name, error)),
+                    failed: true,
+                    final_path: None,
                 })
             }
         }
