@@ -58,6 +58,31 @@ impl Pane {
         Self::About,
     ];
 
+    /// Every pane in sidebar order: the dashboard group, then the settings.
+    pub const ALL: [Self; 10] = [
+        Self::Runs,
+        Self::Rules,
+        Self::General,
+        Self::Inbox,
+        Self::RulesBehavior,
+        Self::Draky,
+        Self::Connections,
+        Self::Safety,
+        Self::Advanced,
+        Self::About,
+    ];
+
+    /// The pane `Cmd+<digit>` selects, where `digit` is 1-based.
+    ///
+    /// The sidebar has ten panes but the shortcut has nine digits, so the
+    /// mapping covers the first nine in sidebar order and About has no number.
+    pub fn from_shortcut_digit(digit: usize) -> Option<Self> {
+        match digit {
+            1..=9 => Self::ALL.get(digit - 1).copied(),
+            _ => None,
+        }
+    }
+
     /// The English label, which the i18n table translates.
     pub fn label(self) -> &'static str {
         match self {

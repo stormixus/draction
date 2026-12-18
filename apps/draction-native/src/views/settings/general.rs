@@ -21,12 +21,15 @@ pub struct GeneralView<'a> {
 }
 
 /// Accent swatches in sidebar order: value, color.
-const ACCENT_SWATCHES: [(&str, u32); 5] = [
-    ("#34d399", 0x34d399),
-    ("#2dd4bf", 0x2dd4bf),
-    ("#a78bfa", 0xa78bfa),
-    ("#f472b6", 0xf472b6),
-    ("#fbbf24", 0xfbbf24),
+/// The five accent swatches: the hex value, its colour and the i18n key of the
+/// colour name the tooltip shows. The swatch is icon-only, so the tooltip is
+/// the only way it can say which accent it is.
+const ACCENT_SWATCHES: [(&str, u32, &str); 5] = [
+    ("#34d399", 0x34d399, "Emerald"),
+    ("#2dd4bf", 0x2dd4bf, "Teal"),
+    ("#a78bfa", 0xa78bfa, "Violet"),
+    ("#f472b6", 0xf472b6, "Pink"),
+    ("#fbbf24", 0xfbbf24, "Amber"),
 ];
 
 /// Swatch diameter — `h-[22px] w-[22px]`.
@@ -104,7 +107,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: GeneralView<'a>) -> El<'a> {
                 tr(locale, "Accent color"),
                 Some(tr(locale, "Used by buttons, switches and Draky's glow.")),
                 false,
-                swatch_row(tokens, &settings.accent_color),
+                swatch_row(tokens, &settings.accent_color, locale),
             ),
             switch_row(
                 tokens,
@@ -172,17 +175,32 @@ pub fn view<'a>(tokens: &'a Tokens, state: GeneralView<'a>) -> El<'a> {
 }
 
 /// The five accent swatches, `gap-1.5` apart.
-fn swatch_row<'a>(tokens: &'a Tokens, current: &str) -> El<'a> {
+fn swatch_row<'a>(tokens: &'a Tokens, current: &str, locale: Locale) -> El<'a> {
     let mut swatches = Row::new().spacing(SWATCH_GAP);
-    for (value, color) in ACCENT_SWATCHES {
-        swatches = swatches.push(swatch(tokens, value, color, value == current));
+    for (value, color, label) in ACCENT_SWATCHES {
+        swatches = swatches.push(swatch(
+            tokens,
+            value,
+            color,
+            label,
+            locale,
+            value == current,
+        ));
     }
     swatches.into()
 }
 
 /// One accent swatch: 22px round; the selected one carries a 2px white ring,
-/// the others a 1px `border-strong` ring.
-fn swatch<'a>(tokens: &'a Tokens, value: &'static str, color: u32, selected: bool) -> El<'a> {
+/// the others a 1px `border-strong` ring. The swatch is icon-only, so it
+/// carries a tooltip naming the accent.
+fn swatch<'a>(
+    tokens: &'a Tokens,
+    value: &'static str,
+    color: u32,
+    label: &'static str,
+    locale: Locale,
+    selected: bool,
+) -> El<'a> {
     let border_color = if selected {
         Color::WHITE
     } else {
@@ -190,7 +208,7 @@ fn swatch<'a>(tokens: &'a Tokens, value: &'static str, color: u32, selected: boo
     };
     let border_width = if selected { 2.0 } else { 1.0 };
 
-    mouse_area(
+    let dot = mouse_area(
         container(Space::new().width(SWATCH).height(SWATCH))
             .width(SWATCH)
             .height(SWATCH)
@@ -207,8 +225,9 @@ fn swatch<'a>(tokens: &'a Tokens, value: &'static str, color: u32, selected: boo
     .on_press(Message::SettingChanged(SettingsField::AccentColor(
         value.to_string(),
     )))
-    .interaction(iced::mouse::Interaction::Pointer)
-    .into()
+    .interaction(iced::mouse::Interaction::Pointer);
+
+    crate::widgets::tooltip_label(tokens, dot.into(), tr(locale, label))
 }
 
 /// `THEME_OPTIONS`, labels translated.

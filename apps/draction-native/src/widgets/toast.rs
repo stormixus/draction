@@ -9,8 +9,9 @@ use iced::{Background, Border, Color, Padding};
 use std::sync::Arc;
 
 use crate::app::{Message, Toast, ToastTone};
+use crate::i18n::{Locale, tr};
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::El;
+use crate::widgets::{self, El};
 
 /// The visual treatment of a toast.
 impl ToastTone {
@@ -34,7 +35,7 @@ impl ToastTone {
 }
 
 /// One toast card: dot, title, optional description and action, close button.
-fn toast_card<'a>(tokens: &'a Tokens, toast: &Toast) -> El<'a> {
+fn toast_card<'a>(tokens: &'a Tokens, toast: &Toast, locale: Locale) -> El<'a> {
     let title = text(toast.title.clone())
         .size(type_scale::SM)
         .color(tokens.palette.text);
@@ -71,13 +72,20 @@ fn toast_card<'a>(tokens: &'a Tokens, toast: &Toast) -> El<'a> {
     );
     }
 
-    let close = mouse_area(
-        text("×")
-            .size(type_scale::LG)
-            .color(tokens.palette.text_subtle),
-    )
-    .on_press(Message::DismissToast(toast.id))
-    .interaction(iced::mouse::Interaction::Pointer);
+    // The close button is icon-only ("×"), so it carries a tooltip: iced has
+    // no accessibility label to offer instead.
+    let close = widgets::tooltip_label(
+        tokens,
+        mouse_area(
+            text("×")
+                .size(type_scale::LG)
+                .color(tokens.palette.text_subtle),
+        )
+        .on_press(Message::DismissToast(toast.id))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into(),
+        tr(locale, "Dismiss"),
+    );
 
     let content = row![
         container(crate::widgets::circle(4.0, toast.tone.dot(tokens)))
@@ -112,7 +120,11 @@ fn toast_card<'a>(tokens: &'a Tokens, toast: &Toast) -> El<'a> {
 ///
 /// Returns `None` when there is nothing to show, so the caller can skip the
 /// overlay layer entirely.
-pub fn toast_stack<'a>(tokens: &'a Tokens, toasts: &[Toast]) -> Option<El<'a>> {
+pub fn toast_stack<'a>(
+    tokens: &'a Tokens,
+    toasts: &[Toast],
+    locale: Locale,
+) -> Option<El<'a>> {
     if toasts.is_empty() {
         return None;
     }
@@ -122,7 +134,7 @@ pub fn toast_stack<'a>(tokens: &'a Tokens, toasts: &[Toast]) -> Option<El<'a>> {
     let mut stack = column![].spacing(spacing::SM).width(iced::Fill);
     stack = stack.align_x(iced::alignment::Horizontal::Center);
     for toast in toasts {
-        stack = stack.push(toast_card(tokens, toast));
+        stack = stack.push(toast_card(tokens, toast, locale));
     }
 
     Some(

@@ -465,6 +465,8 @@ pub enum Message {
     FilterSelected(RunsFilter),
     /// Refresh the runs list.
     RefreshRuns,
+    /// Refresh the rules list.
+    RefreshRules,
     /// Open a run's detail modal.
     OpenRun(String),
     /// Close whatever modal is open.

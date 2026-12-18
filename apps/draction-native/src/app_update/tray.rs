@@ -64,7 +64,7 @@ fn tray_action(state: &mut App, action: crate::tray::TrayAction) -> iced::Task<M
 /// Quit: drain the active runs through the lifecycle shutdown (capped at 5 s),
 /// then exit. Without a runtime there is nothing to drain, so the process just
 /// exits.
-fn quit_gracefully(state: &mut App) -> iced::Task<Message> {
+pub(super) fn quit_gracefully(state: &mut App) -> iced::Task<Message> {
     let Some(runtime) = state.runtime.clone() else {
         return iced::exit();
     };

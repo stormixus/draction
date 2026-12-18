@@ -21,7 +21,8 @@ pub fn view<'a>(
     locale: Locale,
     confirmation: &'a PendingConfirmation,
 ) -> El<'a> {
-    let mut dialog = dialog::Dialog::new(tokens, tr(locale, "Confirmation needed"));
+    let mut dialog = dialog::Dialog::new(tokens, tr(locale, "Confirmation needed"))
+        .close_label(tr(locale, "Close"));
 
     match confirmation.kind {
         ConfirmationKind::SystemFolders => {

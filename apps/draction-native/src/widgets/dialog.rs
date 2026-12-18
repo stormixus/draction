@@ -11,7 +11,7 @@ use iced::{Background, Border, Padding};
 
 use crate::app::Message;
 use crate::theme::{Tokens, radii, spacing, type_scale};
-use crate::widgets::El;
+use crate::widgets::{self, El};
 
 /// A dialog frame: header row, then the body.
 pub struct Dialog<'a> {
@@ -19,6 +19,7 @@ pub struct Dialog<'a> {
     title: String,
     header_slot: Option<El<'a>>,
     body: Column<'a, Message>,
+    close_label: String,
 }
 
 impl<'a> Dialog<'a> {
@@ -29,12 +30,19 @@ impl<'a> Dialog<'a> {
             title: title.into(),
             header_slot: None,
             body: Column::new(),
+            close_label: "Close".to_string(),
         }
     }
 
     /// Add content next to the title — the status marker in the run detail.
     pub fn header_slot(mut self, slot: El<'a>) -> Self {
         self.header_slot = Some(slot);
+        self
+    }
+
+    /// The translated label the close button's tooltip shows.
+    pub fn close_label(mut self, label: impl Into<String>) -> Self {
+        self.close_label = label.into();
         self
     }
 
@@ -78,11 +86,18 @@ impl<'a> Dialog<'a> {
     fn card(self) -> iced::widget::Container<'a, Message> {
         let tokens = self.tokens;
 
-        let close = mouse_area(
-            text("×").size(type_scale::XL).color(tokens.palette.text_subtle),
-        )
-        .on_press(Message::CloseDialog)
-        .interaction(iced::mouse::Interaction::Pointer);
+        // The close button is icon-only ("×"), so it carries a tooltip: iced
+        // has no accessibility label to offer instead.
+        let close = widgets::tooltip_label(
+            tokens,
+            mouse_area(
+                text("×").size(type_scale::XL).color(tokens.palette.text_subtle),
+            )
+            .on_press(Message::CloseDialog)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into(),
+            self.close_label.clone(),
+        );
 
         let mut header_items: Vec<El<'a>> = vec![
             text(self.title.clone())

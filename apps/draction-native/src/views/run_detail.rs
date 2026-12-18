@@ -48,7 +48,8 @@ pub fn view<'a>(
     // The header's status pill already names the failure; a separate
     // "Run failed" line would only repeat it.
     let mut dialog = dialog::Dialog::new(tokens, tr(locale, "Run Detail"))
-        .header_slot(pill::status_marker(tokens, status, locale));
+        .header_slot(pill::status_marker(tokens, status, locale))
+        .close_label(tr(locale, "Close"));
 
     // Four ID cards in two rows of two. Explicit rows (not `grid::Grid`) keep
     // each card at its content height; the grid stretched the cells to fill.

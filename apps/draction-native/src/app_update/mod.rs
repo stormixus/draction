@@ -191,6 +191,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::RunsLoaded(_)
         | Message::RulesLoaded(_)
         | Message::RefreshRuns
+        | Message::RefreshRules
         | Message::RetryRun(_)
         | Message::RetryFinished(_)
         | Message::ToggleRule { .. }
@@ -235,5 +236,19 @@ fn handle_shortcut(state: &mut App, shortcut: crate::keyboard::Shortcut) -> iced
                 .is_some_and(|s| s.draky_overlay_visible);
             settings::setting_changed(state, SettingsField::DrakyOverlayVisible(!current))
         }
+        // Cmd+W closes the window the same way the close button does: it hides
+        // it (the daemon stays alive with the overlay and the tray).
+        crate::keyboard::Shortcut::CloseWindow => window::hide_main_window(state),
+        crate::keyboard::Shortcut::Quit => tray::quit_gracefully(state),
+        crate::keyboard::Shortcut::Refresh => state.refresh(),
+        // Route through `PaneSelected` so the Draky/About preview reset runs.
+        crate::keyboard::Shortcut::SelectPane(digit) => match Pane::from_shortcut_digit(digit) {
+            Some(pane) => update(state, Message::PaneSelected(pane)),
+            None => iced::Task::none(),
+        },
+        // iced 0.14 only makes text inputs focusable, so Tab cycles the text
+        // fields; buttons and switches are not reachable by keyboard.
+        crate::keyboard::Shortcut::FocusNext => iced::widget::operation::focus_next(),
+        crate::keyboard::Shortcut::FocusPrevious => iced::widget::operation::focus_previous(),
     }
 }

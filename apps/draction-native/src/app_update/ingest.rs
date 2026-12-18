@@ -15,6 +15,7 @@ use super::{overlay, tray};
 pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Message>> {
     match message {
         Message::RefreshRuns => Some(state.load_runs()),
+        Message::RefreshRules => Some(state.load_rules()),
 
         Message::RunsLoaded(Ok(runs)) => {
             state.runs = runs.clone();

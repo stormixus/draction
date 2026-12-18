@@ -7,7 +7,7 @@ use iced::{Alignment, Fill};
 use crate::app::{Message, RuleToggle};
 use crate::i18n::{Locale, tr};
 use crate::theme::{Tokens, spacing, type_scale};
-use crate::widgets::{El, card, scroll, switch};
+use crate::widgets::{El, buttons, card, scroll, switch};
 
 /// The display state of the rules pane.
 ///
@@ -46,6 +46,22 @@ pub fn view<'a>(tokens: &'a Tokens, state: RulesView<'a>) -> El<'a> {
             tr(state.locale, "Failed to load rules:"),
             error,
         ));
+        // The rules list has no refresh button of its own, so the error banner
+        // carries the retry: it reloads the list through the runtime.
+        body = body.push(
+            row![
+                iced::widget::Space::new().width(Fill),
+                buttons::button_widget(
+                    tokens,
+                    tr(state.locale, "Retry"),
+                    buttons::Variant::Ghost,
+                    Some(Message::RefreshRules),
+                ),
+            ]
+            .spacing(spacing::SM)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        );
     }
 
     if state.rules.is_empty() && state.error.is_none() {

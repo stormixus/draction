@@ -33,9 +33,11 @@ audit (step 6-3) does not silently tick them:
 - **No update channel.** The About pane's "Check for updates" button says
   "This build has no update channel." — there is no update feed, no bundled
   release notes, and no signing identity to verify against.
-- **No app bundle/signing for the native app yet.** `draction-native` runs as
-  a bare binary from `target/release/`; there is no `.app` bundle, no icon, no
-  codesign/notarization, and no installer. Packaging is a separate work item.
+- **No signing/notarization/installer for the native app.** Step 9-3 added an
+  unsigned `.app` bundle (`scripts/build_macos_app.sh` → `target/bundle/
+  Draction.app`, with an icns and Info.plist), but there is no codesign, no
+  notarization and no installer; the bundle only runs after the user right-click
+  → Open on first launch. Signing and an installer remain separate work items.
 
 ---
 
@@ -546,6 +548,46 @@ Source: `apps/draction-desktop/src/App.tsx` lines 136–153.
 
 - [x] `Cmd/Ctrl + ,` — opens General settings pane (sets `activePane` to "general").
 - [x] `Cmd/Ctrl + Shift + D` (or `d`) — toggles overlay visibility: flips `overlayVisible` in uiStore, updates `draky_overlay_visible` setting, calls `invoke("set_overlay_visible", { visible: next })`.
+
+The iced shell adds these beyond the React table (step 9-4); React has no
+equivalent, so they are iced-only, not parity items:
+
+- [x] `Cmd/Ctrl + W` — closes (hides) the main window, the same as the close button.
+- [x] `Cmd/Ctrl + Q` — quits, draining the active runs first (the tray's Quit).
+- [x] `Cmd/Ctrl + R` — refreshes the runs and rules lists.
+- [x] `Cmd/Ctrl + 1…9` — selects the pane at that sidebar position (Runs … Advanced; About, the tenth pane, has no digit).
+- [x] `Escape` — closes the open dialog (run detail, confirm, confirm-before-run).
+- [x] `Tab` / `Shift + Tab` — moves focus between the focusable widgets. iced 0.14 only makes text inputs focusable, so this cycles the text fields; see Accessibility below.
+- [x] Enter is deliberately **not** a shortcut: the destructive confirm buttons are unreachable by keyboard (iced 0.14 buttons are not focusable), so Enter can never trigger them. Escape closes the dialog instead.
+
+---
+
+## Accessibility
+
+What iced 0.14 offers and cannot offer, recorded so the gaps are not mistaken
+for parity misses (step 9-4):
+
+- [x] **No ARIA / screen-reader layer.** iced renders to a canvas; there are no
+  semantic roles, labels or descriptions to expose. A widget cannot carry an
+  accessible name the way the React app's `aria-label` does.
+- [x] **Tooltips are the only labelling tool for icon-only buttons.** The dialog
+  and toast close buttons ("×") and the accent swatches carry hover tooltips
+  (`widgets::tooltip_label`) naming what they do. This is a visual hint, not a
+  screen-reader label.
+- [x] **Keyboard focus is limited to text inputs.** Only `text_input` and
+  `text_editor` implement `Focusable` in iced 0.14; buttons, switches, pick
+  lists and the sidebar nav items are not focusable. `Tab`/`Shift + Tab` are
+  wired to `operation::focus_next`/`focus_previous`, so they cycle the text
+  fields and nothing else.
+- [x] **Consequence for destructive actions:** because buttons are not
+  focusable, no key press (Enter included) can reach the confirm dialog's
+  destructive button; Escape closes the dialog. This is a safety property, not
+  a gap.
+- [ ] **Not offered by iced 0.14:** focus rings on non-text widgets, a visible
+  focus order beyond text inputs, high-contrast/forced-colors adaptation, and
+  reduced-motion honoured by the toolkit itself (the app reads
+  `reduce_motion` for its own animations, but iced does not expose a system
+  reduced-motion signal to widgets).
 
 ---
 

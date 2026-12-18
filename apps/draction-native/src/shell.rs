@@ -174,7 +174,7 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
             layers.push(views::confirm_run::view(tokens, locale, front));
         }
 
-        if let Some(toasts) = crate::widgets::toast::toast_stack(tokens, &state.toasts) {
+        if let Some(toasts) = crate::widgets::toast::toast_stack(tokens, &state.toasts, locale) {
             layers.push(toasts);
         }
 
@@ -340,6 +340,7 @@ fn confirm_dialog<'a>(
     .width(Fill);
 
     Dialog::new(tokens, question)
+        .close_label(tr(locale, "Close"))
         .push(buttons.into())
         .into_element()
 }

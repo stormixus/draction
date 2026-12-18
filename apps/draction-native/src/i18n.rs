@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 316] = [
+const KO: [(&str, &str); 317] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -437,6 +437,7 @@ const KO: [(&str, &str); 316] = [
     ("Ingesting…", "수집 중…"),
     ("Coming in next step", "다음 단계에서 추가됩니다"),
     ("Close", "닫기"),
+    ("Dismiss", "닫기"),
     ("Unknown error", "알 수 없는 오류"),
     ("Cancel", "취소"),
     // The confirm dialog's buttons drop the ellipsis the Advanced-pane
@@ -886,9 +887,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 91 iced-only additions.
+        // 225 entries in index.ts, plus the 92 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 91);
+        assert_eq!(KO.len(), TS_TABLE.len() + 92);
     }
 
     #[test]
@@ -919,6 +920,7 @@ mod tests {
             "Run retried",
             "Undo restored the file",
             "Close",
+            "Dismiss",
             "Unknown error",
             "Coming in next step",
             "Failed to save settings:",

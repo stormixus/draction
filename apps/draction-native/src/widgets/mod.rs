@@ -18,13 +18,44 @@ pub mod status_dot;
 pub mod switch;
 pub mod toast;
 
-use iced::Element;
+use iced::{Element, Padding};
 
 use crate::app::Message;
-use crate::theme::Tokens;
+use crate::theme::{Tokens, radii, spacing, type_scale};
 
 /// Convenience alias so widget signatures stay readable.
 pub type El<'a> = Element<'a, Message>;
+
+/// Wrap `content` in a hover tooltip labelled `label`.
+///
+/// iced 0.14 has no accessibility layer — no ARIA roles, no screen-reader text
+/// and no way to attach a label to a widget — so a tooltip is the only way an
+/// icon-only button can explain itself. The bubble carries the app's surface,
+/// border and text tokens so it matches the active theme.
+pub fn tooltip_label<'a>(tokens: &'a Tokens, content: El<'a>, label: String) -> El<'a> {
+    let bubble = iced::widget::container(
+        iced::widget::text(label)
+            .size(type_scale::SM)
+            .color(tokens.palette.text),
+    )
+    .padding(Padding {
+        top: radii::XS,
+        right: spacing::SM,
+        bottom: radii::XS,
+        left: spacing::SM,
+    })
+    .style(move |_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(tokens.palette.surface_2)),
+        border: iced::Border {
+            color: tokens.palette.border_strong,
+            width: 1.0,
+            radius: radii::SM.into(),
+        },
+        ..iced::widget::container::Style::default()
+    });
+
+    iced::widget::tooltip(content, bubble, iced::widget::tooltip::Position::Bottom).into()
+}
 
 /// Draw a filled circle of `radius` logical pixels.
 ///
