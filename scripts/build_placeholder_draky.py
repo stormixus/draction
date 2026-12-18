@@ -371,21 +371,38 @@ def _keyframes(samples, eps=1e-4):
     ``value`` is a scalar or a list. Consecutive samples within ``eps`` collapse
     (the last one before a change is kept), so static stretches stay tiny. Each
     keyframe carries a gentle ease-in-out tangent.
+
+    A multi-frame static stretch keeps BOTH its first and its last sample: the
+    value then holds across the whole stretch instead of interpolating from the
+    first sample toward the next change. Keeping only the first sample let the
+    next clip's opening value bleed back across a clip boundary (the idle mouth
+    opened toward the hover value); keeping the last sample holds it.
     """
     keys = []
-    last = None
+    first = None  # (frame, value) — the first sample of the current run
+    last = None   # (frame, value) — the most recent sample of the current run
     for frame, value in samples:
-        if last is not None:
-            lv = last[1]
-            same = (
-                abs(value - lv) < eps
-                if isinstance(value, (int, float))
-                else all(abs(a - b) < eps for a, b in zip(value, lv))
-            )
-            if same:
-                continue
+        if first is None:
+            first = last = (frame, value)
+            keys.append(first)
+            continue
+        lv = first[1]
+        same = (
+            abs(value - lv) < eps
+            if isinstance(value, (int, float))
+            else all(abs(a - b) < eps for a, b in zip(value, lv))
+        )
+        if same:
+            last = (frame, value)
+            continue
+        # The run ended. Keep its last sample too when it spanned more than one
+        # frame, so the value holds until the end of the run.
+        if last != first:
+            keys.append(last)
         keys.append((frame, value))
-        last = (frame, value)
+        first = last = (frame, value)
+    if last is not None and (not keys or last != keys[-1]):
+        keys.append(last)
     out = []
     n = len(keys)
     for i, (frame, value) in enumerate(keys):
