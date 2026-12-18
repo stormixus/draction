@@ -94,10 +94,7 @@ pub fn apply(app: &mut App, shot: &Shot) {
                 message: Arc::new(Message::Undo),
             };
             app.push_toast(
-                format!(
-                    "1 {}",
-                    crate::i18n::tr(app.locale(), "Files added to Inbox")
-                ),
+                crate::i18n::files_added_to_inbox(app.locale(), 1),
                 None,
                 ToastTone::Success,
                 Duration::from_secs(30),

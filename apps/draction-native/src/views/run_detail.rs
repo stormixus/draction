@@ -44,13 +44,10 @@ pub fn view<'a>(
 ) -> El<'a> {
     let status = RunStatus::parse(&run.summary.status);
 
-    // A failed run's detail names the failure before offering the retry.
-    let description = (status == RunStatus::Failed).then(|| tr(locale, "Run failed"));
+    // The header's status pill already names the failure; a separate
+    // "Run failed" line would only repeat it.
     let mut dialog = dialog::Dialog::new(tokens, tr(locale, "Run Detail"))
         .header_slot(pill::status_marker(tokens, status, locale));
-    if let Some(description) = description {
-        dialog = dialog.description(description);
-    }
 
     // Four ID cards in two rows of two. Explicit rows (not `grid::Grid`) keep
     // each card at its content height; the grid stretched the cells to fill.
@@ -99,6 +96,7 @@ pub fn view<'a>(
             &run.summary.started_at,
             run.summary.finished_at.as_deref(),
             chrono::Utc::now(),
+            locale,
         ),
     ));
 
@@ -150,16 +148,11 @@ fn retry_button<'a>(
     };
 
     // Right-aligned so it reads as a dialog action, not another data card.
-    // A retry on a failed run carries the danger tint: it re-runs a workflow
-    // that already wrote to the file system once.
+    // The primary style matches the retry button on the failed run row:
+    // retrying is the safe, expected action here, not a destructive one.
     row![
         Space::new().width(Fill),
-        buttons::button_widget(
-            tokens,
-            label,
-            buttons::Variant::Danger,
-            on_press
-        ),
+        buttons::button_widget(tokens, label, buttons::Variant::Primary, on_press),
     ]
     .width(Fill)
     .align_y(Alignment::Center)

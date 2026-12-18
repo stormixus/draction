@@ -4,36 +4,72 @@
 //! `relativeTime`, `formatTime`, `duration` and `fileName`. Keeping them free of
 //! iced types is what makes them testable.
 
+use crate::i18n::Locale;
 use chrono::{DateTime, Utc};
 
 /// `"5s ago"`, `"3m ago"`, `"2h ago"`, `"1d ago"` — `relativeTime`.
 ///
 /// A timestamp in the future or an unparsable string collapses to `0s ago`,
 /// which is what `Math.floor` of a negative second count renders in React too.
-pub fn relative_time(iso: &str, now: DateTime<Utc>) -> String {
+///
+/// Korean uses its own units and word order: under ten seconds is `"방금 전"`,
+/// then `"10초 전"`, `"5분 전"`, `"1시간 전"`, `"2일 전"`.
+pub fn relative_time(iso: &str, now: DateTime<Utc>, locale: Locale) -> String {
     let Some(started) = parse(iso) else {
-        return "0s ago".to_string();
+        return match locale {
+            Locale::En => "0s ago".to_string(),
+            Locale::Ko => "방금 전".to_string(),
+        };
     };
 
     let secs = (now - started).num_seconds().max(0);
-    if secs < 60 {
-        return format!("{secs}s ago");
+    match locale {
+        Locale::En => {
+            if secs < 60 {
+                return format!("{secs}s ago");
+            }
+            let minutes = secs / 60;
+            if minutes < 60 {
+                return format!("{minutes}m ago");
+            }
+            let hours = minutes / 60;
+            if hours < 24 {
+                return format!("{hours}h ago");
+            }
+            format!("{}d ago", hours / 24)
+        }
+        Locale::Ko => {
+            if secs < 10 {
+                return "방금 전".to_string();
+            }
+            if secs < 60 {
+                return format!("{secs}초 전");
+            }
+            let minutes = secs / 60;
+            if minutes < 60 {
+                return format!("{minutes}분 전");
+            }
+            let hours = minutes / 60;
+            if hours < 24 {
+                return format!("{hours}시간 전");
+            }
+            format!("{}일 전", hours / 24)
+        }
     }
-    let minutes = secs / 60;
-    if minutes < 60 {
-        return format!("{minutes}m ago");
-    }
-    let hours = minutes / 60;
-    if hours < 24 {
-        return format!("{hours}h ago");
-    }
-    format!("{}d ago", hours / 24)
 }
 
 /// `"123ms"`, `"4.5s"`, `"2m 30s"` — `duration`.
 ///
 /// An unfinished run measures against `now`, matching the React fallback.
-pub fn duration(started: &str, finished: Option<&str>, now: DateTime<Utc>) -> String {
+///
+/// Korean keeps the `ms` unit (a technical unit, like `GB`) and uses
+/// `"4.5초"` / `"1분 5초"` for the larger scales.
+pub fn duration(
+    started: &str,
+    finished: Option<&str>,
+    now: DateTime<Utc>,
+    locale: Locale,
+) -> String {
     let Some(start) = parse(started) else {
         return "—".to_string();
     };
@@ -43,17 +79,26 @@ pub fn duration(started: &str, finished: Option<&str>, now: DateTime<Utc>) -> St
     };
 
     let ms = (end - start).num_milliseconds().max(0);
-    if ms < 1000 {
-        return format!("{ms}ms");
+    match locale {
+        Locale::En => {
+            if ms < 1000 {
+                return format!("{ms}ms");
+            }
+            if ms < 60_000 {
+                return format!("{:.1}s", ms as f64 / 1000.0);
+            }
+            format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
+        }
+        Locale::Ko => {
+            if ms < 1000 {
+                return format!("{ms}ms");
+            }
+            if ms < 60_000 {
+                return format!("{:.1}초", ms as f64 / 1000.0);
+            }
+            format!("{}분 {}초", ms / 60_000, (ms % 60_000) / 1000)
+        }
     }
-    if ms < 60_000 {
-        return format!("{:.1}s", ms as f64 / 1000.0);
-    }
-    format!(
-        "{}m {}s",
-        ms / 60_000,
-        (ms % 60_000) / 1000
-    )
 }
 
 /// The file name a run row shows — `fileName`.
@@ -109,27 +154,43 @@ mod tests {
     #[test]
     fn relative_time_picks_the_largest_unit() {
         let now = at(0);
-        assert_eq!(relative_time(&at(-5).to_rfc3339(), now), "5s ago");
-        assert_eq!(relative_time(&at(-59).to_rfc3339(), now), "59s ago");
-        assert_eq!(relative_time(&at(-60).to_rfc3339(), now), "1m ago");
-        assert_eq!(relative_time(&at(-3_599).to_rfc3339(), now), "59m ago");
-        assert_eq!(relative_time(&at(-3_600).to_rfc3339(), now), "1h ago");
-        assert_eq!(relative_time(&at(-86_399).to_rfc3339(), now), "23h ago");
-        assert_eq!(relative_time(&at(-86_400).to_rfc3339(), now), "1d ago");
-        assert_eq!(relative_time(&at(-259_200).to_rfc3339(), now), "3d ago");
+        assert_eq!(relative_time(&at(-5).to_rfc3339(), now, Locale::En), "5s ago");
+        assert_eq!(relative_time(&at(-59).to_rfc3339(), now, Locale::En), "59s ago");
+        assert_eq!(relative_time(&at(-60).to_rfc3339(), now, Locale::En), "1m ago");
+        assert_eq!(relative_time(&at(-3_599).to_rfc3339(), now, Locale::En), "59m ago");
+        assert_eq!(relative_time(&at(-3_600).to_rfc3339(), now, Locale::En), "1h ago");
+        assert_eq!(relative_time(&at(-86_399).to_rfc3339(), now, Locale::En), "23h ago");
+        assert_eq!(relative_time(&at(-86_400).to_rfc3339(), now, Locale::En), "1d ago");
+        assert_eq!(relative_time(&at(-259_200).to_rfc3339(), now, Locale::En), "3d ago");
+    }
+
+    #[test]
+    fn korean_relative_time_uses_korean_units() {
+        let now = at(0);
+        // Under ten seconds is "just now", in both the fresh and the clamped case.
+        assert_eq!(relative_time(&at(-5).to_rfc3339(), now, Locale::Ko), "방금 전");
+        assert_eq!(relative_time(&at(30).to_rfc3339(), now, Locale::Ko), "방금 전");
+        assert_eq!(relative_time(&at(-10).to_rfc3339(), now, Locale::Ko), "10초 전");
+        assert_eq!(relative_time(&at(-59).to_rfc3339(), now, Locale::Ko), "59초 전");
+        assert_eq!(relative_time(&at(-60).to_rfc3339(), now, Locale::Ko), "1분 전");
+        assert_eq!(relative_time(&at(-300).to_rfc3339(), now, Locale::Ko), "5분 전");
+        assert_eq!(relative_time(&at(-3_600).to_rfc3339(), now, Locale::Ko), "1시간 전");
+        assert_eq!(relative_time(&at(-86_400).to_rfc3339(), now, Locale::Ko), "1일 전");
+        assert_eq!(relative_time(&at(-172_800).to_rfc3339(), now, Locale::Ko), "2일 전");
     }
 
     #[test]
     fn relative_time_clamps_a_future_timestamp() {
         let now = at(0);
-        assert_eq!(relative_time(&at(30).to_rfc3339(), now), "0s ago");
+        assert_eq!(relative_time(&at(30).to_rfc3339(), now, Locale::En), "0s ago");
     }
 
     #[test]
     fn relative_time_falls_back_on_garbage() {
         let now = at(0);
-        assert_eq!(relative_time("not a date", now), "0s ago");
-        assert_eq!(relative_time("", now), "0s ago");
+        assert_eq!(relative_time("not a date", now, Locale::En), "0s ago");
+        assert_eq!(relative_time("", now, Locale::En), "0s ago");
+        assert_eq!(relative_time("not a date", now, Locale::Ko), "방금 전");
     }
 
     #[test]
@@ -139,20 +200,36 @@ mod tests {
         // Under a second stays in milliseconds. `at` works in whole seconds, so
         // the sub-second cases build their timestamps directly.
         assert_eq!(
-            duration(&millis_ago(500).to_rfc3339(), None, now),
+            duration(&millis_ago(500).to_rfc3339(), None, now, Locale::En),
             "500ms"
         );
         // Under a minute renders with one decimal place.
         assert_eq!(
-            duration(&millis_ago(4_500).to_rfc3339(), None, now),
+            duration(&millis_ago(4_500).to_rfc3339(), None, now, Locale::En),
             "4.5s"
         );
-        assert_eq!(duration(&at(-10).to_rfc3339(), None, now), "10.0s");
+        assert_eq!(duration(&at(-10).to_rfc3339(), None, now, Locale::En), "10.0s");
         // A minute or more splits into minutes and seconds.
         assert_eq!(
-            duration(&at(-150).to_rfc3339(), None, now),
+            duration(&at(-150).to_rfc3339(), None, now, Locale::En),
             "2m 30s"
         );
+    }
+
+    #[test]
+    fn korean_duration_uses_korean_units() {
+        let now = at(0);
+        // The `ms` unit stays; the larger scales use 초/분/초.
+        assert_eq!(
+            duration(&millis_ago(500).to_rfc3339(), None, now, Locale::Ko),
+            "500ms"
+        );
+        assert_eq!(
+            duration(&millis_ago(4_500).to_rfc3339(), None, now, Locale::Ko),
+            "4.5초"
+        );
+        assert_eq!(duration(&at(-2).to_rfc3339(), None, now, Locale::Ko), "2.0초");
+        assert_eq!(duration(&at(-65).to_rfc3339(), None, now, Locale::Ko), "1분 5초");
     }
 
     /// A timestamp `millis` milliseconds before the epoch used by [`at`].
@@ -165,13 +242,14 @@ mod tests {
     fn duration_measures_an_open_run_against_now() {
         let now = at(0);
         let start = at(-90);
-        assert_eq!(duration(&start.to_rfc3339(), None, now), "1m 30s");
+        assert_eq!(duration(&start.to_rfc3339(), None, now, Locale::En), "1m 30s");
     }
 
     #[test]
     fn duration_falls_back_on_a_bad_timestamp() {
         let now = at(0);
-        assert_eq!(duration("nope", None, now), "—");
+        assert_eq!(duration("nope", None, now, Locale::En), "—");
+        assert_eq!(duration("nope", None, now, Locale::Ko), "—");
     }
 
     #[test]

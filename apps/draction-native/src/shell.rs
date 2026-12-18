@@ -287,8 +287,11 @@ fn settings_placeholder<'a>(
 
 /// The confirm dialog for a destructive Advanced-pane action.
 ///
-/// The React app uses `window.confirm`; the default button here is Cancel —
-/// the backdrop and the close button cancel too, through `CloseDialog`.
+/// The React app uses `window.confirm`; the backdrop and the close button
+/// cancel too, through `CloseDialog`. Both buttons sit right-aligned with
+/// Cancel first, and the confirm label drops the ellipsis the trigger
+/// carries. iced 0.14 buttons are not keyboard-focusable, so no key press
+/// (Enter included) can reach the destructive button; Escape closes.
 fn confirm_dialog<'a>(
     tokens: &'a Tokens,
     locale: crate::i18n::Locale,
@@ -297,25 +300,25 @@ fn confirm_dialog<'a>(
     let (question, confirm_label) = match action {
         ConfirmAction::ClearDatabase => (
             tr(locale, "Clear all events, runs and undo history?"),
-            tr(locale, "Clear…"),
+            tr(locale, "Clear"),
         ),
         ConfirmAction::EraseRuntime => (
             tr(
                 locale,
                 "Erase settings, rules, workflows and runtime folders? This cannot be undone.",
             ),
-            tr(locale, "Erase…"),
+            tr(locale, "Erase"),
         ),
     };
 
     let buttons = row![
+        Space::new().width(Fill),
         buttons::button_widget(
             tokens,
             tr(locale, "Cancel"),
             buttons::Variant::Ghost,
             Some(Message::ConfirmCancel),
         ),
-        Space::new().width(Fill),
         buttons::button_widget(
             tokens,
             confirm_label,

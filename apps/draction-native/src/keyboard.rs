@@ -144,4 +144,22 @@ mod tests {
             None
         );
     }
+
+    /// Enter is not a shortcut, with or without modifiers.
+    ///
+    /// The confirm dialog relies on this: iced 0.14 buttons are not
+    /// keyboard-focusable (only text inputs implement `Focusable`), and no
+    /// shortcut maps to Enter, so the destructive confirm button can never
+    /// be reached by the keyboard — Escape closes the dialog instead.
+    #[test]
+    fn enter_is_not_a_shortcut() {
+        assert_eq!(
+            shortcut_for(&Key::Named(Named::Enter), Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            shortcut_for(&Key::Named(Named::Enter), Modifiers::COMMAND),
+            None
+        );
+    }
 }

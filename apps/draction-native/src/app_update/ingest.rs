@@ -361,11 +361,7 @@ fn main_window_ingest_success(state: &mut App, results: Vec<IngestResult>) -> ic
 
     if count > 0 && toast_on_success {
         state.push_toast(
-            format!(
-                "{} {}",
-                count,
-                crate::i18n::tr(locale, "Files added to Inbox")
-            ),
+            crate::i18n::files_added_to_inbox(locale, count),
             None,
             ToastTone::Success,
             Duration::from_secs(state.undo_window_secs() as u64),

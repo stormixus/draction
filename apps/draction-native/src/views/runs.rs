@@ -248,7 +248,7 @@ fn run_row<'a>(tokens: &'a Tokens, state: RunsView<'a>, run: &RunDetail) -> El<'
 
     // A failed run gets a retry button inline with the chevron.
     let mut right = row![
-        text(relative_time(&run.summary.started_at, state.now))
+        text(relative_time(&run.summary.started_at, state.now, state.locale))
             .size(type_scale::SM)
             .color(tokens.palette.text_subtle),
     ]

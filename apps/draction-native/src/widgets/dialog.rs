@@ -13,12 +13,11 @@ use crate::app::Message;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::widgets::El;
 
-/// A dialog frame: header row, optional description, then the body.
+/// A dialog frame: header row, then the body.
 pub struct Dialog<'a> {
     tokens: &'a Tokens,
     title: String,
     header_slot: Option<El<'a>>,
-    description: Option<String>,
     body: Column<'a, Message>,
 }
 
@@ -29,7 +28,6 @@ impl<'a> Dialog<'a> {
             tokens,
             title: title.into(),
             header_slot: None,
-            description: None,
             body: Column::new(),
         }
     }
@@ -37,12 +35,6 @@ impl<'a> Dialog<'a> {
     /// Add content next to the title — the status marker in the run detail.
     pub fn header_slot(mut self, slot: El<'a>) -> Self {
         self.header_slot = Some(slot);
-        self
-    }
-
-    /// Add the muted paragraph below the header.
-    pub fn description(mut self, description: impl Into<String>) -> Self {
-        self.description = Some(description.into());
         self
     }
 
@@ -82,7 +74,7 @@ impl<'a> Dialog<'a> {
             .into()
     }
 
-    /// The card: header row, optional description, then the body.
+    /// The card: header row, then the body.
     fn card(self) -> iced::widget::Container<'a, Message> {
         let tokens = self.tokens;
 
@@ -120,15 +112,7 @@ impl<'a> Dialog<'a> {
         .width(iced::Fill)
         .align_y(iced::Alignment::Center);
 
-        let mut body = self.body.spacing(spacing::MD);
-
-        if let Some(description) = &self.description {
-            body = body.push(
-                text(description.clone())
-                    .size(type_scale::SM)
-                    .color(tokens.palette.text_muted),
-            );
-        }
+        let body = self.body.spacing(spacing::MD);
 
         let content = column![
             header,

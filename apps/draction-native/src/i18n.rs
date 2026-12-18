@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 291] = [
+const KO: [(&str, &str); 293] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -407,7 +407,18 @@ const KO: [(&str, &str); 291] = [
     ("Retry failed:", "다시 시도하지 못했습니다:"),
     ("Run retried", "다시 시도했습니다"),
     ("Undo failed:", "되돌리지 못했습니다:"),
-    ("Files added to Inbox", "받은 파일함에 파일을 추가했습니다"),
+    // The ingest success toast. The count is a `{count}` placeholder inside
+    // the translated string, so Korean keeps its own word order ("파일 1개를
+    // 받은 파일함에 추가했습니다") instead of a concatenated "1 <sentence>".
+    // English pluralises; both numbers share the Korean sentence.
+    (
+        "{count} file added to Inbox",
+        "파일 {count}개를 받은 파일함에 추가했습니다",
+    ),
+    (
+        "{count} files added to Inbox",
+        "파일 {count}개를 받은 파일함에 추가했습니다",
+    ),
     ("Undo restored the file", "파일을 원래 위치로 되돌렸습니다"),
     ("Undo removed the Inbox copy", "받은 파일함 사본을 삭제했습니다"),
     ("Failed to toggle rule:", "규칙을 변경하지 못했습니다:"),
@@ -418,8 +429,12 @@ const KO: [(&str, &str); 291] = [
     ("Coming in next step", "다음 단계에서 추가됩니다"),
     ("Close", "닫기"),
     ("Unknown error", "알 수 없는 오류"),
-    ("Run failed", "실행 실패"),
     ("Cancel", "취소"),
+    // The confirm dialog's buttons drop the ellipsis the Advanced-pane
+    // triggers ("Clear…", "Erase…") carry; inside the dialog the action is
+    // already being confirmed.
+    ("Clear", "비우기"),
+    ("Erase", "삭제"),
     ("Pairing is not available yet", "페어링은 아직 사용할 수 없습니다."),
     (
         "This build has no update channel.",
@@ -512,6 +527,20 @@ pub fn tr(locale: Locale, key: &str) -> String {
             .map(|(_, korean)| (*korean).to_string())
             .unwrap_or_else(|| key.to_string()),
     }
+}
+
+/// The ingest success toast: "1 file added to Inbox" / "3 files added to
+/// Inbox" in English, "파일 1개를 받은 파일함에 추가했습니다" in Korean.
+///
+/// The count is a `{count}` placeholder inside the translated string, never a
+/// concatenated prefix, so each locale keeps its own word order.
+pub fn files_added_to_inbox(locale: Locale, count: usize) -> String {
+    let key = if count == 1 {
+        "{count} file added to Inbox"
+    } else {
+        "{count} files added to Inbox"
+    };
+    tr(locale, key).replace("{count}", &count.to_string())
 }
 
 /// Every key the Korean dictionary covers.
@@ -759,9 +788,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 66 iced-only additions.
+        // 225 entries in index.ts, plus the 68 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 66);
+        assert_eq!(KO.len(), TS_TABLE.len() + 68);
     }
 
     #[test]
@@ -851,6 +880,28 @@ mod tests {
     fn english_locale_returns_the_key_verbatim() {
         assert_eq!(tr(Locale::En, "Runs"), "Runs");
         assert_eq!(tr(Locale::En, "아무것도 없음"), "아무것도 없음");
+    }
+
+    /// The ingest toast keeps the count inside the translated string: English
+    /// pluralises, Korean keeps its own word order.
+    #[test]
+    fn files_added_to_inbox_places_the_count_per_locale() {
+        assert_eq!(
+            files_added_to_inbox(Locale::En, 1),
+            "1 file added to Inbox"
+        );
+        assert_eq!(
+            files_added_to_inbox(Locale::En, 3),
+            "3 files added to Inbox"
+        );
+        assert_eq!(
+            files_added_to_inbox(Locale::Ko, 1),
+            "파일 1개를 받은 파일함에 추가했습니다"
+        );
+        assert_eq!(
+            files_added_to_inbox(Locale::Ko, 3),
+            "파일 3개를 받은 파일함에 추가했습니다"
+        );
     }
 
     #[test]
