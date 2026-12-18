@@ -1,10 +1,10 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-05-02 | Updated: 2026-05-02 -->
+<!-- Generated: 2026-05-02 | Updated: 2026-12-18 -->
 
 # docs
 
 ## Purpose
-Project documentation: architecture decision records, design notes for components that warrant their own write-up (e.g. workflow state machine), and image assets used by `README.md`/`SPEC.md`.
+Project documentation: architecture decision records, design notes for components that warrant their own write-up (e.g. workflow state machine), build guides, and image assets used by `README.md`/`SPEC.md`.
 
 ## Subdirectories
 | Directory | Purpose |
@@ -12,6 +12,7 @@ Project documentation: architecture decision records, design notes for component
 | `adr/` | Architecture Decision Records — numbered, never rewritten in place (see `adr/AGENTS.md`) |
 | `design/` | In-depth design notes referenced from `SPEC.md` (see `design/AGENTS.md`) |
 | `assets/` | PNG diagrams + hero images embedded in `README.md` |
+| `build-macos-app.md` | How `scripts/build_macos_app.sh` assembles the unsigned `Draction.app` bundle |
 
 ## For AI Agents
 
@@ -22,6 +23,6 @@ Project documentation: architecture decision records, design notes for component
 
 ### Common Patterns
 - Markdown only (no MDX), GitHub-flavored.
-- Korean prose appears in `SPEC.md`; ADRs/design docs are English. Match the surrounding language in any file you edit.
+- Korean prose appears in `SPEC.md` and the Draky designer guide (`design/draky-lottie.md`); ADRs/design docs are English. Match the surrounding language in any file you edit.
 
 <!-- MANUAL: -->

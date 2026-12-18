@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-05-02 | Updated: 2026-05-02 -->
+<!-- Generated: 2026-05-02 | Updated: 2026-12-18 -->
 
 # draction-engine
 
@@ -27,11 +27,13 @@ The execution core. Two engines live here:
 ### Working In This Directory
 - v0.1 is **fail-fast and serial**: a node failure aborts the workflow with no automatic retry, and only one workflow runs at a time per process. v0.2 is slated to add per-node retry + parallelism.
 - New node types: implement `NodeExecutor`, add a `mod` line in `executors/mod.rs`, register it in `default_registry()` at the top of `lib.rs`. The registry's key is the `node_type` string in `WorkflowNode`.
+- Every executor must implement `write_targets` (no default): it states the paths the node will write, and the app-core safety gate checks them against `allowed_path_scopes` before any node runs. A node that cannot state its targets fails the run before execution.
+- The rename node never clobbers: it reserves a free destination name (`draction_inbox::ingest::free_name::reserve`) and treats rename-onto-self as a no-op.
 - The rule engine is **purely functional** — it doesn't read or write the DB. Callers compute `EvalCtx` (typically `name`/`ext`/`size_bytes`) and pass it in.
 - `Op::In` checks JSON-array membership; mismatched types return `false` rather than erroring.
 
 ### Testing Requirements
-- `cargo test -p draction-engine` — table-driven tests for each operator and a workflow execution smoke test against tempdirs.
+- `cargo test -p draction-engine` — table-driven tests for each operator, a workflow execution smoke test against tempdirs, and `tests/robustness.rs` (rename collision, rename-onto-self, failure paths).
 
 ### Common Patterns
 - Executors are `#[async_trait]` `NodeExecutor`s returning `anyhow::Result<()>`.

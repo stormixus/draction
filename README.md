@@ -46,17 +46,63 @@ Just toss your files into this little friend hovering on your desktop, and it wi
 
 ---
 
-## 🖥 Running the Native Shell
+## 🖥 Running the Desktop App
 
-Alongside the Tauri desktop app, the repo ships a pure-Rust [iced](https://iced.rs) shell in
-`apps/draction-native` that embeds the very same core (no web tooling, no Tauri). Run it with:
+The current desktop app is the pure-Rust [iced](https://iced.rs) shell in `apps/draction-native` — no web tooling, no Tauri. It embeds the very same core (`crates/draction-app-core`). Run it with:
 
 ```bash
 pnpm native          # equivalent to: cargo run -p draction-native
 ```
 
-It shares the `~/Draction` data directory with the desktop app, so only one of them can run at a
-time (the second hands over to the first). Point it elsewhere with `DRACTION_BASE_DIR`.
+It shares the `~/Draction` data directory with the legacy Tauri app, so only one of them can run at a time (a second native instance hands over to the first and exits). Point it elsewhere with `DRACTION_BASE_DIR`:
+
+```bash
+DRACTION_BASE_DIR=/tmp/draction-test cargo run -p draction-native
+```
+
+### Building and testing
+
+```bash
+cargo build -p draction-native                  # debug build
+cargo build -p draction-native --release        # release build
+cargo test -p draction-native                   # app tests (temp dirs only, never ~/Draction)
+cargo test --workspace                          # all Rust crates
+cargo clippy -p draction-native --all-targets   # lint
+```
+
+Headless visual check — renders every settings pane, the Draky contact sheet and the overlay window to PNGs and exits 0:
+
+```bash
+DRACTION_SNAPSHOT_DIR=/tmp/draction-shots cargo run -p draction-native
+```
+
+`DRACTION_SNAPSHOT_ONLY` narrows the run to one part: `panes`, `overlay`, `flicker` or `flicker-lottie`. Setting `DRACTION_BASE_DIR` to a temp dir as well seeds realistic runs so the Runs pane is not empty.
+
+### macOS .app bundle
+
+```bash
+scripts/build_macos_app.sh                      # release build + unsigned Draction.app
+open target/bundle/Draction.app
+```
+
+The bundle is unsigned and unnotarised; details, the quarantine first-start dance and the plist decisions live in `docs/build-macos-app.md`.
+
+### Draky the dragon
+
+The overlay character is drawn from a built-in Lottie animation (`apps/draction-native/assets/draky-lottie/draky.json`, rendered by dotlottie-rs/ThorVG) with a sprite-frame fallback. Designer guide: `docs/design/draky-lottie.md`; file checker: `python3 scripts/check_draky_lottie.py <file>`; contact-sheet review tool: `cargo run -p draction-native --example lottie_sheet`.
+
+### Safety settings
+
+Settings → Safety enforces two gates before any workflow node runs: every write target must land inside `allowed_path_scopes` (the active Inbox root is always allowed), and the `exec`/`ssh`/`delete` node types need `dangerous_nodes_enabled` plus an entry in `allowed_dangerous_nodes` (this version ships no executor for them anyway). `require_confirmation_for` adds a confirm dialog for system-folder runs and batch ingests over 100 files. A blocked run is recorded as `SAFETY_BLOCKED` and never auto-retried.
+
+### Legacy: the Tauri app
+
+`apps/draction-desktop` (Tauri 2 + React 19) is the original frontend and is kept building but takes no new features. Its instructions still work:
+
+```bash
+pnpm dev             # live development (Tauri)
+pnpm build           # production bundle
+```
 
 ---
 

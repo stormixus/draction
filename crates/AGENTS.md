@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-05-02 | Updated: 2026-05-02 -->
+<!-- Generated: 2026-05-02 | Updated: 2026-12-18 -->
 
 # crates
 
@@ -24,6 +24,7 @@ Rust workspace members implementing the Draction core. Layered cleanly: `domain`
 - **Dependency direction is one-way and shallow.** `domain` has no internal deps; `db`/`events`/`inbox` depend only on `domain`; `engine` depends on `domain` (+ `inbox` for executors); `api` depends on `domain`/`db`/`events`; `app-core` depends on everything. Do not introduce cycles.
 - All crates use the workspace dependency aliases (`tokio.workspace = true`, `serde.workspace = true`, etc.) — add new shared deps to the root `Cargo.toml` `[workspace.dependencies]`.
 - IDs are minted in `draction-domain::ids` (`new_event_id`, `new_run_id`, etc.). Don't generate UUIDs ad-hoc elsewhere.
+- The safety gate lives in `draction-app-core` (`safety.rs`, `safety/paths.rs`, `confirm.rs`): path scopes, dangerous-node opt-in and confirm-before-run are enforced there, before any workflow node runs. Keep enforcement in the core, not in the frontends.
 
 ### Testing Requirements
 - `cargo test --workspace` — runs all crate-level tests.
