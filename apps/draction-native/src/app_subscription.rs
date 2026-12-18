@@ -69,6 +69,10 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
                 iced::window::Event::FileHovered(_) => Message::FilesHovered,
                 iced::window::Event::FilesHoveredLeft => Message::FilesHoveredLeft,
                 iced::window::Event::FileDropped(path) => Message::FileDropped(path),
+                // The main window's close button hides it (step 5, item 4);
+                // the window was opened with `exit_on_close_request: false`,
+                // so the request arrives here instead of closing the window.
+                iced::window::Event::CloseRequested => Message::MainCloseRequested,
                 _ => Message::Tick,
             })
         });

@@ -10,6 +10,9 @@ path = "src/main.rs"
 [dependencies]
 # The runtime façade is the only sanctioned way into the core.
 draction-app-core = { path = "../../crates/draction-app-core" }
+# The graceful shutdown on Quit (step 5, item 4) drains active runs through
+# `draction_lifecycle::shutdown`; the runtime exposes the db and the lock path.
+draction-lifecycle = { path = "../../crates/draction-lifecycle" }
 # `Envelope` is the event bus payload type; `Settings` drives theme/accent/locale.
 draction-events = { path = "../../crates/draction-events" }
 draction-domain = { path = "../../crates/draction-domain" }
@@ -33,12 +36,19 @@ png = "0.17"
 # also the muda used for the macOS app menu, so one version serves both.
 tray-icon = "0.21"
 
-# The overlay window's macOS platform tweaks (no shadow, join all spaces) reach
-# the raw NSWindow through the window handle. The objc2 versions match the ones
-# winit (which creates the window) already links, so the object layout agrees.
+# The home directory for the launch-at-login LaunchAgent path.
+dirs = "6"
+
+# The overlay window's macOS platform tweaks (no shadow, join all spaces), the
+# window hide/show and the Dock reopen handler reach the raw NSWindow / app
+# delegate through the window handle. The objc2 versions match the ones winit
+# (which creates the window) already links, so the object layout agrees.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5.3"
 objc2-app-kit = { version = "0.2.2", features = ["NSWindow", "NSResponder"] }
+# `MainThreadMarker` for `NSApplication::sharedApplication`; the version is the
+# one objc2-app-kit 0.2.2 links.
+objc2-foundation = { version = "0.2.2", features = ["NSThread"] }
 raw-window-handle = "0.6"
 
 [dev-dependencies]

@@ -535,11 +535,31 @@ mod tests {
         );
     }
 
+    /// The main window opens once the settings load — not at boot — so
+    /// `run_minimized` can start with only the overlay and the tray (step 5,
+    /// item 4).
     #[test]
-    fn the_main_window_id_is_recorded_at_boot() {
-        let id = iced::window::Id::unique();
-        let state = App::with_window(id);
-        assert_eq!(state.window_id, Some(id));
+    fn the_main_window_opens_at_settings_load_unless_run_minimized() {
+        let mut state = App::default();
+        assert!(state.window_id.is_none(), "boot opens no window");
+
+        let settings = Settings {
+            run_minimized: false,
+            ..Settings::default()
+        };
+        let _ = update(&mut state, Message::SettingsLoaded(Ok(Box::new(settings))));
+        assert!(state.window_id.is_some(), "the main window opens by default");
+
+        let mut state = App::default();
+        let settings = Settings {
+            run_minimized: true,
+            ..Settings::default()
+        };
+        let _ = update(&mut state, Message::SettingsLoaded(Ok(Box::new(settings))));
+        assert!(
+            state.window_id.is_none(),
+            "run minimized keeps the main window closed"
+        );
     }
 
     #[test]

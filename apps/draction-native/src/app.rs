@@ -510,6 +510,11 @@ pub enum Message {
     DesktopIntegration,
     /// A tray menu item was clicked.
     Tray(crate::tray::TrayAction),
+    /// The main window's close button was pressed: hide it instead of closing
+    /// (the app stays alive with the overlay and the tray).
+    MainCloseRequested,
+    /// The graceful shutdown on Quit finished; the runtime exits.
+    QuitFinished,
 }
 
 /// The result of an undo, surfaced in the toast.
@@ -570,6 +575,10 @@ pub struct App {
     /// Kept because the overlay window added in a later step must address this
     /// one explicitly; `window::events` already reports its id per event.
     pub window_id: Option<iced::window::Id>,
+    /// Whether the main window is hidden (closed but kept alive). On macOS the
+    /// window is ordered out; on other platforms closing destroys it and
+    /// `window_id` goes back to `None`, so this stays `false` there.
+    pub main_window_hidden: bool,
     /// Persisted settings; drives theme, accent and locale.
     pub settings: Option<Settings>,
     /// The settings as last persisted; the revert target on a save failure.
@@ -659,6 +668,7 @@ impl Default for App {
         Self {
             runtime: None,
             window_id: None,
+            main_window_hidden: false,
             settings: None,
             settings_persisted: None,
             settings_saving: false,
@@ -697,17 +707,6 @@ impl Default for App {
 }
 
 impl App {
-    /// A fresh state with the main window already recorded.
-    ///
-    /// The daemon opens the window before `boot` returns, so the id is known up
-    /// front. It is kept for the overlay window that arrives in a later step.
-    pub fn with_window(window_id: iced::window::Id) -> Self {
-        Self {
-            window_id: Some(window_id),
-            ..Self::default()
-        }
-    }
-
     /// The cached design tokens for the current settings.
     pub fn tokens(&self) -> &Tokens {
         &self.tokens_value

@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 281] = [
+const KO: [(&str, &str); 282] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -468,6 +468,12 @@ const KO: [(&str, &str); 281] = [
     ("Hide Draction", "Draction 숨기기"),
     ("Hide Others", "다른 항목 숨기기"),
     ("Services", "서비스"),
+    // Launch at login (step 5): the switch reverts and this error shows when
+    // the platform login item could not be written or removed.
+    (
+        "Launch at login could not be changed",
+        "로그인 시 실행을 변경할 수 없습니다.",
+    ),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -729,9 +735,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 56 iced-only additions.
+        // 225 entries in index.ts, plus the 57 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 56);
+        assert_eq!(KO.len(), TS_TABLE.len() + 57);
     }
 
     #[test]
@@ -804,6 +810,7 @@ mod tests {
             "Services",
             "25 events",
             "The original is deleted after the copy is verified.",
+            "Launch at login could not be changed",
         ] {
             assert_ne!(
                 tr(Locale::Ko, key),

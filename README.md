@@ -46,6 +46,20 @@ Just toss your files into this little friend hovering on your desktop, and it wi
 
 ---
 
+## 🖥 Running the Native Shell
+
+Alongside the Tauri desktop app, the repo ships a pure-Rust [iced](https://iced.rs) shell in
+`apps/draction-native` that embeds the very same core (no web tooling, no Tauri). Run it with:
+
+```bash
+pnpm native          # equivalent to: cargo run -p draction-native
+```
+
+It shares the `~/Draction` data directory with the desktop app, so only one of them can run at a
+time (the second hands over to the first). Point it elsewhere with `DRACTION_BASE_DIR`.
+
+---
+
 ## 🛣 Adorable Roadmap
 - [x] **v0.1 (MVP)**: Desktop jelly overlay + file munching + busy bee workflows (Standalone mode). (We are here!)
 - [ ] **v0.2**: Handling multiple rules at once, smarter priorities, and an "I'll try again!" (Retry) feature when things go wrong.

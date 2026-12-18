@@ -51,21 +51,30 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             sync_log_level(state);
             sync_tray(state);
 
+            // The main window opens here rather than at boot, so
+            // `run_minimized` can start with only the overlay and the tray.
+            // Snapshot mode always needs it to capture the panes.
+            let mut tasks: Vec<iced::Task<Message>> = Vec::new();
+            let snapshot_dir = crate::snapshot::dir_from_env();
+            if snapshot_dir.is_some() || !loaded.run_minimized {
+                tasks.push(open_main_window(state));
+            }
+
             // Snapshot mode takes over once the settings are in memory: the
             // first shot is applied and the capture sequence starts. After the
             // pane shots it renders the Draky contact sheet and screenshots
             // the overlay window.
-            if let Some(dir) = crate::snapshot::dir_from_env() {
+            if let Some(dir) = snapshot_dir {
                 tracing::info!(dir = %dir.display(), "snapshot mode starting");
-                return crate::snapshot::start(state, dir);
+                tasks.push(crate::snapshot::start(state, dir));
+                return iced::Task::batch(tasks);
             }
 
             // The overlay opens at start when the settings ask for it.
             if loaded.show_draky_on_launch && loaded.draky_overlay_visible {
-                open_overlay(state)
-            } else {
-                iced::Task::none()
+                tasks.push(open_overlay(state));
             }
+            iced::Task::batch(tasks)
         }
         Message::SettingsLoaded(Err(_)) => iced::Task::none(),
 
@@ -435,9 +444,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
             // A second instance asked the running one to show its window.
             if event_type == "UI_SHOW" {
                 tracing::info!("UI_SHOW received: bringing the main window forward");
-                if let Some(main) = state.window_id {
-                    task = iced::window::gain_focus(main);
-                }
+                task = show_main_window(state);
             }
             // The overlay reacts to the bus while its window is open.
             if state.overlay.window_id.is_some() {
@@ -490,23 +497,31 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
                     .as_ref()
                     .is_some_and(|s| s.draky_overlay_visible);
                 match crate::tray::install(state.locale(), draky_visible, state.undo_available()) {
-                    Ok(tray) => state.tray = Some(tray),
+                    Ok(tray) => {
+                        state.tray = Some(tray);
+                        // The Dock handler forwards through the tray's channel,
+                        // so it is installed only once the tray exists (step 5,
+                        // item 4). A failure here is not fatal.
+                        #[cfg(target_os = "macos")]
+                        if let Err(error) = crate::platform::dock::install() {
+                            tracing::warn!(%error, "the Dock reopen handler is unavailable");
+                        }
+                    }
                     Err(error) => tracing::warn!(%error, "the system tray is unavailable"),
                 }
             }
             iced::Task::none()
         }
         Message::Tray(action) => tray_action(state, action),
+        Message::MainCloseRequested => hide_main_window(state),
+        Message::QuitFinished => iced::exit(),
     }
 }
 
 /// What a tray menu click does.
 fn tray_action(state: &mut App, action: crate::tray::TrayAction) -> iced::Task<Message> {
     match action {
-        crate::tray::TrayAction::Open => match state.window_id {
-            Some(main) => iced::window::gain_focus(main),
-            None => iced::Task::none(),
-        },
+        crate::tray::TrayAction::Open => show_main_window(state),
         crate::tray::TrayAction::ToggleDraky => {
             let visible = state
                 .settings
@@ -517,12 +532,32 @@ fn tray_action(state: &mut App, action: crate::tray::TrayAction) -> iced::Task<M
         crate::tray::TrayAction::Undo => undo_last(state),
         crate::tray::TrayAction::Settings => {
             state.pane = Pane::General;
-            match state.window_id {
-                Some(main) => iced::window::gain_focus(main),
-                None => iced::Task::none(),
-            }
+            show_main_window(state)
         }
+        crate::tray::TrayAction::Quit => quit_gracefully(state),
     }
+}
+
+/// Quit: drain the active runs through the lifecycle shutdown (capped at 5 s),
+/// then exit. Without a runtime there is nothing to drain, so the process just
+/// exits.
+fn quit_gracefully(state: &mut App) -> iced::Task<Message> {
+    let Some(runtime) = state.runtime.clone() else {
+        return iced::exit();
+    };
+    iced::Task::perform(
+        async move {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                draction_lifecycle::shutdown::graceful_shutdown(
+                    runtime.db.clone(),
+                    runtime.base_dir.join(".lock"),
+                ),
+            )
+            .await;
+        },
+        |_| Message::QuitFinished,
+    )
 }
 
 /// Refresh the tray menu's state-driven labels and enabled flags.
@@ -580,13 +615,25 @@ impl App {
 /// Mirrors `updateSetting` in the React settings store: the UI moves before
 /// the write lands, and a failed write reverts to the last persisted state.
 fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message> {
+    // Launch at login touches the platform login item: the platform call runs
+    // first, so a failure leaves the switch where it was and shows the error,
+    // and nothing is saved.
+    if let SettingsField::LaunchAtLogin(value) = &field {
+        return launch_at_login_changed(state, *value);
+    }
+
     let Some(settings) = state.settings.as_mut() else {
         return iced::Task::none();
     };
 
-    // The overlay visibility flag opens or closes the overlay window.
+    // The overlay visibility flag opens or closes the overlay window; the
+    // run-minimized flag hides or shows the main window.
     let overlay_visible = match &field {
         SettingsField::DrakyOverlayVisible(value) => Some(*value),
+        _ => None,
+    };
+    let run_minimized = match &field {
+        SettingsField::RunMinimized(value) => Some(*value),
         _ => None,
     };
 
@@ -614,8 +661,34 @@ fn setting_changed(state: &mut App, field: SettingsField) -> iced::Task<Message>
         Some(false) => close_overlay(state),
         None => iced::Task::none(),
     };
+    let window_task = match run_minimized {
+        Some(true) => hide_main_window(state),
+        Some(false) => show_main_window(state),
+        None => iced::Task::none(),
+    };
     let save = maybe_start_save(state);
-    iced::Task::batch([overlay_task, save])
+    iced::Task::batch([overlay_task, window_task, save])
+}
+
+/// Apply the launch-at-login switch: the platform login item changes first, so
+/// a failure reverts nothing (the switch never moved) and shows the error.
+fn launch_at_login_changed(state: &mut App, value: bool) -> iced::Task<Message> {
+    if let Err(error) = crate::platform::login_item::apply(value) {
+        state.push_toast(
+            tr(state, "Launch at login could not be changed"),
+            Some(error),
+            ToastTone::Error,
+            Duration::from_millis(6000),
+            None,
+        );
+        return iced::Task::none();
+    }
+    let Some(settings) = state.settings.as_mut() else {
+        return iced::Task::none();
+    };
+    settings.launch_at_login = value;
+    state.settings_dirty = true;
+    maybe_start_save(state)
 }
 
 /// Apply a keystroke in a text settings field, but do not save yet.
@@ -1200,10 +1273,7 @@ fn overlay_pressed(state: &mut App) -> iced::Task<Message> {
     state.overlay.mark_activity();
 
     if double {
-        return match state.window_id {
-            Some(main) => iced::window::gain_focus(main),
-            None => iced::Task::none(),
-        };
+        return show_main_window(state);
     }
     state.overlay.begin_drag();
     match state.overlay.window_id {
@@ -1343,6 +1413,59 @@ fn close_overlay(state: &mut App) -> iced::Task<Message> {
     match state.overlay.window_id.take() {
         Some(id) => iced::window::close(id),
         None => iced::Task::none(),
+    }
+}
+
+/// Open the main window. It is opened with `exit_on_close_request: false`, so
+/// the close button arrives as [`Message::MainCloseRequested`] and hides the
+/// window instead of destroying it (step 5, item 4).
+fn open_main_window(state: &mut App) -> iced::Task<Message> {
+    let (id, opened) = iced::window::open(iced::window::Settings {
+        size: crate::WINDOW_SIZE,
+        min_size: Some(crate::WINDOW_MIN_SIZE),
+        exit_on_close_request: false,
+        ..iced::window::Settings::default()
+    });
+    state.window_id = Some(id);
+    state.main_window_hidden = false;
+    opened.discard()
+}
+
+/// Bring the main window back: unhide it when it was hidden, open it when it
+/// is gone (run minimized, or closed on a platform without a hide API), then
+/// focus it. The tray menu, the tray-icon click, the Dock icon, the overlay's
+/// double click and a second instance's show request all land here.
+fn show_main_window(state: &mut App) -> iced::Task<Message> {
+    match state.window_id {
+        Some(main) => {
+            let mut tasks = vec![iced::window::gain_focus(main)];
+            #[cfg(target_os = "macos")]
+            if std::mem::replace(&mut state.main_window_hidden, false) {
+                tasks.insert(0, crate::platform::window::show(main).discard());
+            }
+            iced::Task::batch(tasks)
+        }
+        None => open_main_window(state),
+    }
+}
+
+/// Hide the main window. On macOS the window is ordered out and kept alive;
+/// winit has no hide API elsewhere, so the window is closed there and the
+/// daemon stays alive with the overlay and the tray — "Open Draction" reopens
+/// it.
+fn hide_main_window(state: &mut App) -> iced::Task<Message> {
+    let Some(main) = state.window_id else {
+        return iced::Task::none();
+    };
+    #[cfg(target_os = "macos")]
+    {
+        state.main_window_hidden = true;
+        crate::platform::window::hide(main).discard()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        state.window_id = None;
+        iced::window::close(main)
     }
 }
 

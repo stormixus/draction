@@ -31,14 +31,13 @@ use crate::widgets::{El, pill, settings, switch};
 /// (`crates/draction-app-core/src/lib.rs`). The eight `draky_*` fields, the two
 /// toast toggles and `show_draky_on_launch` act on the overlay window and its
 /// drop behavior (steps 4-3/4-4), and `reduce_motion` now has an animated
-/// surface to act on. `max_file_size_mb` is read by ingest but has no iced
-/// control. `openclaw_paired` and `pairing_code` have no row of their own: the
-/// status chip and the disabled pairing button with its "Pairing is not
-/// available yet" hint already tell the truth.
+/// surface to act on. `launch_at_login` writes or removes the macOS LaunchAgent
+/// and `run_minimized` controls the main window at start and on toggle (step
+/// 5-3). `max_file_size_mb` is read by ingest but has no iced control.
+/// `openclaw_paired` and `pairing_code` have no row of their own: the status
+/// chip and the disabled pairing button with its "Pairing is not available yet"
+/// hint already tell the truth.
 pub const INERT_FIELDS: &[&str] = &[
-    // General — Startup and Run minimized (window behavior is step 5).
-    "launch_at_login",
-    "run_minimized",
     // Inbox — everything except the undo limits and the three fields the
     // core ingest applies.
     "inbox_location",
@@ -336,12 +335,13 @@ mod tests {
             "toast_on_success",
             "toast_on_failure",
             "reduce_motion",
+            // Window behavior and the login item (step 5-3).
+            "launch_at_login",
+            "run_minimized",
         ] {
             assert!(!is_inert(field), "{field} has a real effect");
         }
         for field in [
-            "launch_at_login",
-            "run_minimized",
             "inbox_location",
             "match_policy",
             "api_bind_address",

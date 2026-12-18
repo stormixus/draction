@@ -14,6 +14,7 @@ mod logging;
 // The Draky and About settings previews read both (step 4-2); the overlay
 // window itself arrives in a later sub-step.
 mod overlay;
+mod platform;
 mod shell;
 mod snapshot;
 mod snapshot_sheet;
@@ -28,8 +29,8 @@ use crate::app::{App, Message};
 use crate::theme::ui_font;
 
 /// Main window geometry, per the parity checklist.
-const WINDOW_SIZE: Size = Size::new(900.0, 640.0);
-const WINDOW_MIN_SIZE: Size = Size::new(720.0, 480.0);
+pub(crate) const WINDOW_SIZE: Size = Size::new(900.0, 640.0);
+pub(crate) const WINDOW_MIN_SIZE: Size = Size::new(720.0, 480.0);
 
 fn main() -> iced::Result {
     // The subscriber carries a reloadable filter: the `log_level` setting
@@ -47,19 +48,10 @@ fn main() -> iced::Result {
         .run()
 }
 
-/// Bootstrap the runtime and open the main window.
+/// Bootstrap the runtime. The main window opens once the settings load (see
+/// `SettingsLoaded` in `app_update`), so `run_minimized` can start with only
+/// the overlay and the tray.
 fn boot() -> (App, Task<Message>) {
-    // A daemon opens no window by default: the window is created when the
-    // task from `window::open` runs, so that task must be part of the batch
-    // boot returns. Its output (the id) is already known from the tuple, so
-    // the result is discarded and only the side effect — opening the window —
-    // is kept.
-    let (window_id, opened) = window::open(window::Settings {
-        size: WINDOW_SIZE,
-        min_size: Some(WINDOW_MIN_SIZE),
-        ..window::Settings::default()
-    });
-
     let bootstrap = Task::perform(
         async {
             match draction_app_core::DractionRuntime::bootstrap().await {
@@ -90,13 +82,8 @@ fn boot() -> (App, Task<Message>) {
     let desktop_integration = Task::perform(async {}, |_| Message::DesktopIntegration);
 
     (
-        App::with_window(window_id),
-        Task::batch([
-            bootstrap,
-            system_theme,
-            opened.discard(),
-            desktop_integration,
-        ]),
+        App::default(),
+        Task::batch([bootstrap, system_theme, desktop_integration]),
     )
 }
 

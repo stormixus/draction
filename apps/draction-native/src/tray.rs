@@ -16,7 +16,7 @@ use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
 use tray_icon::menu::{
     AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::app::Message;
 use crate::i18n::{tr, Locale};
@@ -31,6 +31,10 @@ const ID_UNDO: &str = "draction-tray-undo";
 const ID_SETTINGS: &str = "draction-tray-settings";
 /// The app menu's Settings... entry (Cmd+,), the id the Tauri app used.
 const ID_APP_SETTINGS: &str = "draction-settings";
+/// The Quit entry (Cmd+Q). A custom item rather than the predefined
+/// `terminate:` one, so the click reaches the app and the graceful shutdown
+/// (step 5, item 4) runs before the process exits.
+const ID_QUIT: &str = "draction-quit";
 
 /// What a tray menu click asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub enum TrayAction {
     Undo,
     /// "Settings...": open the settings pane.
     Settings,
+    /// "Quit": graceful shutdown, then exit.
+    Quit,
 }
 
 impl TrayAction {
@@ -53,6 +59,7 @@ impl TrayAction {
             ID_DRAKY => Some(Self::ToggleDraky),
             ID_UNDO => Some(Self::Undo),
             ID_SETTINGS => Some(Self::Settings),
+            ID_QUIT => Some(Self::Quit),
             _ => None,
         }
     }
@@ -84,18 +91,37 @@ pub fn install(
 ) -> Result<Tray, String> {
     let (menu, draky_item, undo_item) = build_tray_menu(locale, draky_visible, undo_enabled)?;
 
-    // The forwarder is process-wide and can only be set once; `install` runs
-    // once, guarded by the caller.
+    // The forwarders are process-wide and can only be set once; `install`
+    // runs once, guarded by the caller. The sender is kept for the Dock
+    // handler and any other in-process request.
     let (sender, receiver) = mpsc::unbounded_channel();
     register_channel(receiver);
+    register_sender(sender.clone());
+
+    let menu_sender = sender.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if let Some(action) = TrayAction::from_menu_id(event.id().as_ref()) {
-            let _ = sender.send(action);
+            let _ = menu_sender.send(action);
+        }
+    }));
+
+    // A left click on the icon brings the main window back (step 5, item 4).
+    // The menu opens on right click instead, so the two do not fight.
+    let icon_sender = sender;
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Down,
+            ..
+        } = event
+        {
+            let _ = icon_sender.send(TrayAction::Open);
         }
     }));
 
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_icon(build_icon()?)
         .with_tooltip("Draction")
         .with_icon_as_template(true)
@@ -151,10 +177,23 @@ fn build_tray_menu(
     let undo_item =
         MenuItem::with_id(ID_UNDO, tr(locale, "Undo last drop"), undo_enabled, None);
     let settings = MenuItem::with_id(ID_SETTINGS, tr(locale, "Settings..."), true, None);
-    let quit = PredefinedMenuItem::quit(Some(&tr(locale, "Quit")));
+    let quit = quit_item(locale);
     menu.append_items(&[&open, &draky_item, &undo_item, &settings, &quit])
         .map_err(|e| e.to_string())?;
     Ok((menu, draky_item, undo_item))
+}
+
+/// The Quit entry: a custom item with the Cmd+Q accelerator, so the click (or
+/// the shortcut) reaches the app and the graceful shutdown runs first. The
+/// predefined `terminate:` item would exit the process without it.
+fn quit_item(locale: Locale) -> MenuItem {
+    MenuItem::with_id(
+        ID_QUIT,
+        tr(locale, "Quit"),
+        true,
+        // keyboard-types spells the Command key `SUPER` on macOS.
+        Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+    )
 }
 
 /// Decode the embedded silhouette into the RGBA buffer `tray-icon` wants.
@@ -200,6 +239,8 @@ fn build_app_menu(locale: Locale) -> Result<Menu, String> {
             ..Default::default()
         }),
     );
+    // The custom Quit item (Cmd+Q) so the graceful shutdown runs first.
+    let quit = quit_item(locale);
 
     let app_menu = Submenu::with_items(
         "Draction",
@@ -214,7 +255,7 @@ fn build_app_menu(locale: Locale) -> Result<Menu, String> {
             &PredefinedMenuItem::hide(Some(&tr(locale, "Hide Draction"))),
             &PredefinedMenuItem::hide_others(Some(&tr(locale, "Hide Others"))),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(Some(&tr(locale, "Quit"))),
+            &quit,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -282,6 +323,30 @@ fn register_channel(receiver: mpsc::UnboundedReceiver<TrayAction>) {
     }
 }
 
+/// Process-wide slot for the tray channel's sending half.
+static SENDER: LazyLock<Mutex<Option<mpsc::UnboundedSender<TrayAction>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Record the sending half so in-process code (the Dock handler) can request
+/// an action through the same channel the menu events use.
+fn register_sender(sender: mpsc::UnboundedSender<TrayAction>) {
+    if let Ok(mut table) = SENDER.lock() {
+        *table = Some(sender);
+    }
+}
+
+/// Send a tray action through the menu-event channel. Returns `false` when no
+/// tray is installed (and therefore no channel exists).
+pub fn send_action(action: TrayAction) -> bool {
+    let Ok(sender) = SENDER.lock() else {
+        return false;
+    };
+    sender
+        .as_ref()
+        .map(|sender| sender.send(action).is_ok())
+        .unwrap_or(false)
+}
+
 /// The tray menu-event stream, keyed by whether the tray is installed: the
 /// channel only exists once [`install`] has run, and the key flip spawns the
 /// stream that takes it out of the registry.
@@ -314,6 +379,7 @@ mod tests {
             TrayAction::from_menu_id(ID_SETTINGS),
             Some(TrayAction::Settings)
         );
+        assert_eq!(TrayAction::from_menu_id(ID_QUIT), Some(TrayAction::Quit));
         assert_eq!(TrayAction::from_menu_id("draction-settings"), None);
         assert_eq!(TrayAction::from_menu_id(""), None);
     }
