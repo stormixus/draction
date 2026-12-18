@@ -279,7 +279,8 @@ pub fn hover_targets(t: f32) -> Targets {
     }
 }
 
-/// Eating: a quick gulp squash, then a chew pulse synced to the frames.
+/// Eating: a quick gulp squash, then a chew pulse synced to the frames. The
+/// accent glow runs while she eats (the parity checklist's `processing` tint).
 pub fn eating_targets(t: f32) -> Targets {
     let sy = if t < EATING_GULP {
         0.86
@@ -291,7 +292,7 @@ pub fn eating_targets(t: f32) -> Targets {
         rot: 0.0,
         dx: 0.0,
         dy: 0.0,
-        glow: 0.0,
+        glow: 0.5,
     }
 }
 
@@ -462,8 +463,8 @@ pub fn static_frame(state: State) -> (u8, u8) {
 /// The static glow intensity for `state` under `reduce_motion`.
 pub fn static_glow(state: State) -> f32 {
     match state {
-        State::Success | State::Wave => 0.5,
+        State::Eating | State::Success | State::Wave => 0.5,
         State::Fail | State::TooBig => 1.0,
-        State::Idle | State::Hover | State::Eating | State::Sleep => 0.0,
+        State::Idle | State::Hover | State::Sleep => 0.0,
     }
 }

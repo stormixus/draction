@@ -100,7 +100,8 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
 
 fn view(state: &App, window: window::Id) -> Element<'_, Message> {
     // The overlay window draws Draky; the snapshot sheet window draws the
-    // contact sheet; every other window draws the shell.
+    // contact sheet; the snapshot GIF window draws one animation frame; every
+    // other window draws the shell.
     if state.overlay.window_id == Some(window) {
         crate::overlay::view::view(state)
     } else if state
@@ -110,6 +111,13 @@ fn view(state: &App, window: window::Id) -> Element<'_, Message> {
         == Some(window)
     {
         crate::snapshot_sheet::view()
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.anim_window)
+        == Some(window)
+    {
+        crate::snapshot::anim_view(state)
     } else {
         shell::view(state, state.tokens())
     }

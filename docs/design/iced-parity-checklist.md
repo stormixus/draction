@@ -449,11 +449,11 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Sprite glow filter
 
-- [ ] `processing` or `burp`: `drop-shadow(0 0 8px rgba(45,212,191,0.4))` (teal glow). — not done: the overlay view draws no glow tint (the engine computes the `glow` channel; the view ignores it, 4-5 deviation 1).
-- [ ] `error` or `too_big`: `drop-shadow(0 0 8px rgba(248,113,113,0.35))` (red glow). — not done: same as above.
-- [ ] `wave`: `drop-shadow(0 0 8px rgba(45,212,191,0.35))` (teal glow). — not done: same as above.
-- [ ] All other states: `none`. — not done: the glow channel is not rendered at all, so this is vacuous.
-- [x] Transition: `filter 0.4s ease`.
+- [x] `processing` or `burp`: `drop-shadow(0 0 8px rgba(45,212,191,0.4))` (teal glow). — done in 4-6: the overlay view draws a soft radial behind the feet (stacked circles accumulating to the same falloff, 0.35 alpha max) tinted with the accent while the engine's `glow` channel runs; eating, success and wave glow.
+- [x] `error` or `too_big`: `drop-shadow(0 0 8px rgba(248,113,113,0.35))` (red glow). — done: the same radial tinted with the danger colour; fail and too big glow at full intensity.
+- [x] `wave`: `drop-shadow(0 0 8px rgba(45,212,191,0.35))` (teal glow). — done: the same radial at the wave's 0.5 glow.
+- [x] All other states: `none`. — done: the glow layer is skipped when the channel is under 0.01.
+- [x] Transition: `filter 0.4s ease`. — approximated: the glow follows the engine's spring-smoothed `glow` channel instead of a CSS transition.
 
 ### Processing spinner
 
@@ -461,7 +461,7 @@ States: `"idle"`, `"hover"`, `"processing"`, `"burp"`, `"error"`, `"too_big"`, `
 
 ### Sleep indicator
 
-- [ ] During "sleep" state: "zZ" text at `right-6 top-6`, 20px bold accent/40, fade-in with 0.5s delay. — not done: the overlay view does not render the floating letters; closed eyes and slow breathing carry the sleep state (4-5 deviation 1).
+- [x] During "sleep" state: "zZ" text at `right-6 top-6`, 20px bold accent/40, fade-in with 0.5s delay. — done in 4-6 with the task's motion instead of React's: a white "z Z" above the head that rises 18 px and fades over 2.4 s, repeating.
 
 ### Toast in overlay
 
@@ -737,11 +737,14 @@ The iced port reproduces the React overlay's motion with a pure-Rust spring engi
 (`apps/draction-native/src/overlay/anim/`) instead of React's CSS keyframes: every
 channel (`sy`, `rot`, `dx`, `dy`, `glow`) is a damped spring integrated with a fixed
 1/120 s substep, so a state change continues from the current pose and velocity and
-never jumps. Frames crossfade over 60 ms; `sx` follows from `sy` by volume
-preservation (`sx = 1/sqrt(sy)`); the view plants the feet (bottom anchor), so the
-squash/stretch pivot stays on the ground. The settings previews and the overlay
-window share one sprite component (`widgets/draction_sprite.rs`), and the snapshot
-contact sheet (`overlay-poses.png`) renders the same code.
+never jumps. Frame switches are instant: the 4-6 review found the 60 ms crossfade
+stacked two half-transparent frames and let the background show through the body
+(the overlay screenshot came out washed out), so the springs carry the smoothness
+alone. `sx` follows from `sy` by volume preservation (`sx = 1/sqrt(sy)`); the view
+plants the feet (bottom anchor), so the squash/stretch pivot stays on the ground.
+The settings previews and the overlay window share one sprite component
+(`widgets/draction_sprite.rs`), and the snapshot contact sheet (`overlay-poses.png`)
+and the per-state GIFs (`overlay-anim-<state>.gif`) render the same code.
 
 ### State table
 
@@ -757,7 +760,7 @@ contact sheet (`overlay-poses.png`) renders the same code.
 | wave | launch / overlay open | [0,5..7] cycling at 140 ms | sway rot ±5° (0.8 s period) | 1.6 s |
 
 `reduce_motion` replaces all of it with one static key frame per state
-(`anim::static_pose`): no springs, no bob, no shake, no crossfade, no tick.
+(`anim::static_pose`): no springs, no bob, no shake, no tick.
 
 ### Spring constants
 
@@ -768,7 +771,13 @@ contact sheet (`overlay-poses.png`) renders the same code.
 - Fixed substep 1/120 s with the tick `dt` clamped to 50 ms: deterministic and
   stable at k = 200 (semi-implicit Euler), and a long stall degrades into slow
   motion instead of a jump.
-- Frame crossfade 60 ms; eating minimum 900 ms; toast entrance 180 ms.
+- Eating minimum 900 ms; toast entrance 180 ms. The animation tick runs at 60 fps
+  in the active states (hover, eating, success, fail, too big, wave, a drag snap),
+  20 fps for idle breathing and 4 fps in sleep; no tick under `reduce_motion` or
+  with the overlay hidden. The tick subscription is keyed by the interval, so a
+  state change restarts the stream at the new rate.
+- Glow targets: eating, success and wave 0.5; fail and too big 1.0; the view caps
+  the radial at 0.35 alpha and tints it by state (accent / danger).
 
 ### Reasons
 
@@ -781,18 +790,34 @@ contact sheet (`overlay-poses.png`) renders the same code.
   sheet.
 - Bottom-anchored view: the engine scales about the centre; the view plants the
   bottom edge so the feet stay on the ground during squash and stretch.
+- Instant frame switches: the 60 ms crossfade stacked two half-transparent frames
+  during every switch, and on the transparent overlay window the background
+  showed through the body (the 4-6 review measured the body at ~75% alpha
+  mid-switch). The springs already carry the smoothness, so the blend is gone.
+- Glow as a radial behind the feet: iced 0.14 has no radial gradient fill and no
+  CSS drop-shadow, so the falloff is built from twelve stacked circles whose
+  alphas accumulate to `0.35 * glow * (1 - (r/R)^2)`.
+- Sleep "z Z": a small white "z Z" above the head that rises 18 px and fades over
+  2.4 s, repeating, matching React's floating letters.
+- Tick rate as the CPU lever: iced rebuilds every window's view and requests a
+  redraw on every message batch, so the overlay tick rate is the only handle on
+  idle CPU; 60 fps where motion is fast, 20 fps for breathing, 4 fps asleep.
 
 ### Deviations from React / the spec (recorded)
 
-- Idle CPU is above the ~5% target: 21.3% (debug) and 12.3% (release) of one core
-  over 20 s with the overlay idle (`ps`, temp `DRACTION_BASE_DIR`). Cause: iced
-  rebuilds every window's view on every message batch, so the overlay's 30 fps
-  tick re-renders the main shell 30 times a second. The tick rate is a decision
-  still open (4-3 deviation 1); ~100 ms would reach the target but make
-  wave/hover choppy.
-- The sleep "z Z" float and the `glow` channel are not rendered: the engine
-  computes both, but the overlay view draws neither (no glow tint, no floating
-  letters). Closed eyes and slow breathing carry the sleep state.
+- Idle CPU is above the ~5% target: 6.25% of one core (release) over 20 s with
+  the overlay idle at its 20 fps breathing tick (`ps`, temp `DRACTION_BASE_DIR`);
+  0.45% with the overlay hidden and ~3.65% with only the overlay window open.
+  Cause: iced 0.14 rebuilds every window's view and requests a redraw on every
+  message batch (iced_winit lib.rs), so each overlay tick also re-renders the
+  main shell; a tick costs ~3.1 ms (overlay ~1.8, main ~1.3). The tick rates are
+  implemented as specified (60 fps active, 20 fps idle, 4 fps sleep); reaching
+  5% at 20 fps would need ~16 fps or a smaller main window, so the rate stays
+  and the number is recorded here.
+- The sleep "z Z" float and the `glow` channel are rendered (4-6): the glow is a
+  soft radial behind the feet (stacked circles, 0.35 alpha max, accent or danger
+  by state) following the engine's `glow` channel, and the "z Z" rises 18 px and
+  fades over 2.4 s, repeating.
 - The clamp and corner snap assume the monitor origin is (0, 0), because
   `window::monitor_size` returns only the size.
 - Double click: the first press starts a harmless modal window drag (no movement);

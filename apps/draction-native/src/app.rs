@@ -505,6 +505,8 @@ pub enum Message {
     SnapshotShot(iced::window::Screenshot),
     /// Snapshot mode: the contact-sheet window finished opening.
     SnapshotSheetOpened,
+    /// Snapshot mode: the GIF window finished opening.
+    SnapshotAnimOpened,
     /// Install the tray icon and the macOS app menu; the boot task sends this
     /// once the event loop is running, which the tray needs on the main thread.
     DesktopIntegration,

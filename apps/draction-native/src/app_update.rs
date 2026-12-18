@@ -488,6 +488,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::SnapshotCapture => crate::snapshot::capture(state),
         Message::SnapshotShot(screenshot) => crate::snapshot::shot(state, &screenshot),
         Message::SnapshotSheetOpened => crate::snapshot::sheet_opened(),
+        Message::SnapshotAnimOpened => crate::snapshot::anim_opened(),
         Message::DesktopIntegration => {
             // The tray needs the event loop running on the main thread, which
             // `update` is; a failure here (no system tray) is not fatal.

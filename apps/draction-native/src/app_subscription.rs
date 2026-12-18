@@ -19,9 +19,6 @@ use crate::widgets::nav_item::Pane;
 /// The Draky preview's frame interval: 30 fps (~33 ms).
 const PREVIEW_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
-/// The overlay animation's frame interval: 30 fps (~33 ms).
-const OVERLAY_FRAME_INTERVAL: Duration = Duration::from_millis(33);
-
 /// How often the settle poll checks whether the overlay window has come to
 /// rest after a drag.
 const SETTLE_POLL: Duration = Duration::from_millis(100);
@@ -103,14 +100,15 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
         subs.push(draky_preview_subscription());
     }
 
-    // The overlay window animates at 30 fps while it is open and motion is not
-    // reduced; the sleep-timer check rides the same tick.
+    // The overlay window animates while it is open and motion is not reduced;
+    // the tick rate follows the animation state (60 fps active, 20 fps idle,
+    // 4 fps sleep) and the sleep-timer check rides the same tick.
     let reduce_motion = state
         .settings
         .as_ref()
         .is_some_and(|s| s.reduce_motion);
     if state.overlay.window_id.is_some() && !reduce_motion {
-        subs.push(overlay_tick_subscription());
+        subs.push(overlay_tick_subscription(state.overlay.tick_interval()));
     }
 
     // While the window is being dragged, a stream polls for the moment it comes
@@ -234,14 +232,16 @@ fn draky_preview_subscription() -> iced::Subscription<Message> {
     })
 }
 
-/// A stream that ticks the overlay animation at 30 fps.
+/// A stream that ticks the overlay animation at `interval`.
 ///
 /// Only built while the overlay window is open and motion is not reduced. The
-/// `OverlayTick` handler also runs the sleep-timer check.
-fn overlay_tick_subscription() -> iced::Subscription<Message> {
-    iced::Subscription::run(|| {
-        futures::stream::unfold((), |_| async {
-            tokio::time::sleep(OVERLAY_FRAME_INTERVAL).await;
+/// `OverlayTick` handler also runs the sleep-timer check. Keyed by the
+/// interval, so a state change (idle breathing to an active state) restarts
+/// the stream at the new rate.
+fn overlay_tick_subscription(interval: Duration) -> iced::Subscription<Message> {
+    iced::Subscription::run_with(interval, |&interval| {
+        futures::stream::unfold((), move |_| async move {
+            tokio::time::sleep(interval).await;
             Some((Message::OverlayTick, ()))
         })
     })

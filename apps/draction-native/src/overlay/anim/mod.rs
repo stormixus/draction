@@ -31,16 +31,15 @@ use states::{
 pub const SUBSTEP: f32 = 1.0 / 120.0;
 /// A tick's `dt` is clamped to 50 ms, per the spec.
 pub const DT_CLAMP: f32 = 0.050;
-/// Frames crossfade over 60 ms, per the spec.
-pub const CROSSFADE: f32 = 0.060;
 /// The minimum visible eating duration, 900 ms, per the spec.
 pub const EATING_MIN: Duration = Duration::from_millis(900);
 
 /// One rendered frame of the Draky animation.
 ///
-/// `frame` and `prev_frame` are `(row, col)` into the 8x8 sprite sheet; during
-/// the 60 ms crossfade the view blends `prev_frame` into `frame` by
-/// `crossfade` (0 = fully previous, 1 = fully current).
+/// `frame` is a `(row, col)` into the 8x8 sprite sheet. Frame switches are
+/// instant: the springs carry the smoothness, and two half-transparent frames
+/// stacked in a crossfade let the background show through the body (the
+/// overlay screenshot came out washed out that way), so there is no blend.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     /// Horizontal scale (derived from `sy` by volume preservation).
@@ -55,10 +54,6 @@ pub struct Pose {
     pub dy: f32,
     /// The current frame, `(row, col)`.
     pub frame: (u8, u8),
-    /// The frame being crossfaded out.
-    pub prev_frame: (u8, u8),
-    /// Crossfade progress, 0..1.
-    pub crossfade: f32,
     /// Glow intensity, 0..1. The view tints it by state.
     pub glow: f32,
 }
@@ -90,8 +85,6 @@ pub struct Animator {
     dy: Spring,
     glow: Spring,
     frame: (u8, u8),
-    prev_frame: (u8, u8),
-    crossfade_start: Duration,
     next_blink: Duration,
     blink_start: Duration,
     blink_until: Duration,
@@ -123,8 +116,6 @@ impl Animator {
             dy: Spring::new(0.0),
             glow: Spring::new(0.0),
             frame: (0, 0),
-            prev_frame: (0, 0),
-            crossfade_start: Duration::ZERO,
             next_blink: Duration::ZERO,
             blink_start: Duration::ZERO,
             blink_until: Duration::ZERO,
@@ -141,6 +132,11 @@ impl Animator {
     /// The state the animator is actually in.
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Time spent in the current state, for view-side floats.
+    pub fn state_elapsed(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.state_start)
     }
 
     /// Replace the settings flags the engine reads (the app pushes them from
@@ -231,23 +227,8 @@ impl Animator {
             remaining -= h;
         }
 
-        // Frame crossfade: a new frame starts a 60 ms blend from the old one.
-        if frame != self.frame {
-            self.prev_frame = self.frame;
-            self.frame = frame;
-            self.crossfade_start = now;
-        }
-        // With nothing to blend (`frame == prev_frame`, the fresh-animator
-        // case) the blend is complete, so the frame shows at full opacity
-        // instead of fading in from an empty previous frame.
-        let crossfade = if self.frame == self.prev_frame {
-            1.0
-        } else {
-            (now.saturating_sub(self.crossfade_start)
-                .as_secs_f32()
-                / CROSSFADE)
-                .clamp(0.0, 1.0)
-        };
+        // Frame switches are instant; the springs carry the smoothness.
+        self.frame = frame;
 
         // Volume-preserving squash/stretch; the feet stay planted in the view.
         let sy = self.sy.position.max(0.05);
@@ -259,8 +240,6 @@ impl Animator {
             dx: self.dx.position,
             dy: self.dy.position,
             frame: self.frame,
-            prev_frame: self.prev_frame,
-            crossfade,
             glow: self.glow.position.clamp(0.0, 1.0),
         }
     }
@@ -355,7 +334,7 @@ impl Animator {
 }
 
 /// The static pose shown for `state` when `reduce_motion` is on: a key frame,
-/// no springs, no bob, no shake, no crossfade.
+/// no springs, no bob, no shake.
 pub fn static_pose(state: State) -> Pose {
     let frame = static_frame(state);
     Pose {
@@ -365,8 +344,6 @@ pub fn static_pose(state: State) -> Pose {
         dx: 0.0,
         dy: 0.0,
         frame,
-        prev_frame: frame,
-        crossfade: 1.0,
         glow: static_glow(state),
     }
 }

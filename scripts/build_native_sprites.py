@@ -3,23 +3,28 @@
 
 Reads `apps/draction-desktop/public/sprites/draky-sheet.png` (4096x4096, an
 8x8 grid of 512px cells) and writes `apps/draction-native/assets/draky/rR_cC.png`
-(384x384 each). The original sheet is never modified.
+(512x512 each, the full cell size: the overlay draws the sprite at up to 480
+physical pixels on a 2x display, so a downscaled frame would be upscaled and
+blur). The original sheet is never modified.
 
 Per cell, in the order the step 4 spec lists them:
   1. drop alpha components smaller than 60 px that are not part of the largest
      component (the speckle noise; larger props such as the crumbs, files,
      whale, burp bubble and smoke survive),
   2. erode magenta fringe pixels (high R and B, low G) within 6 px of a
-     transparent pixel, repeating until stable so blob cores erode away too;
-     the rule runs again on the 384 output because downscale ringing can
-     regrow magenta dots,
-  3. align the feet baseline (lowest opaque row of the largest component) to
-     the deepest cell so the character does not jitter between frames,
-  4. downscale 512 -> 384 with Lanczos in premultiplied alpha space.
+     transparent pixel, repeating until stable so blob cores erode away too,
+  3. remove the white fringe: in a 4 px band along the outer edge of the
+     character, drop near-white pixels (all channels > 200) and any connected
+     piece of them that is attached to the character; separate white props that
+     do not touch the character (burp bubble, smoke) survive,
+  4. align the feet baseline (lowest opaque row of the largest component) to
+     the deepest cell so the character does not jitter between frames.
 
 It also writes a contact sheet of all 64 results on a mid-grey background to
 `target/draky-contact.png` and verifies the outputs with a script (size,
-transparent corners, no remaining magenta edge pixels, baseline spread <= 1 px).
+transparent corners, no remaining magenta edge pixels, no near-white edge
+pixels on a dark background outside the burp/smoke cells, baseline spread
+<= 1 px).
 """
 
 from collections import deque
@@ -34,11 +39,15 @@ OUT_DIR = ROOT / "apps/draction-native/assets/draky"
 CONTACT = ROOT / "target/draky-contact.png"
 
 CELL = 512
-OUT = 384
+OUT = 512
 GRID = 8
 MIN_COMPONENT = 60
 FRINGE_RADIUS = 6
+WHITE_BAND = 4
+WHITE_PROP_MAX = 3000
 GREY = 128
+DARK = (17, 24, 39)
+EDGE_LIMIT = 8
 
 def unflatten(point: int, stride: int) -> tuple[int, int]:
     """Padded flat index back to (row, col) in the unpadded mask."""
@@ -78,6 +87,75 @@ def label_components(mask: np.ndarray) -> list[list[int]]:
 def largest_component(mask: np.ndarray) -> list[int]:
     components = label_components(mask)
     return max(components, key=len) if components else []
+
+
+def component_mask(mask: np.ndarray, components: list[list[int]]) -> np.ndarray:
+    """Bool mask of the given padded-index components."""
+    out = np.zeros_like(mask)
+    for pixels in components:
+        for point in pixels:
+            y, x = unflatten(point, mask.shape[1] + 2)
+            out[y, x] = True
+    return out
+
+
+def erode(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Chebyshev erosion: the complement of dilating the complement."""
+    return ~dilate(~mask, radius)
+
+
+def near_white_mask(cell: np.ndarray) -> np.ndarray:
+    """Near-white pixels: all channels > 200 and visible."""
+    return (
+        (cell[..., 0] > 200)
+        & (cell[..., 1] > 200)
+        & (cell[..., 2] > 200)
+        & (cell[..., 3] > 0)
+    )
+
+
+def touches_border(piece: np.ndarray) -> bool:
+    """Whether a mask reaches any edge of the cell."""
+    return bool(
+        piece[0, :].any()
+        or piece[-1, :].any()
+        or piece[:, 0].any()
+        or piece[:, -1].any()
+    )
+
+
+def remove_white_fringe(cell: np.ndarray) -> np.ndarray:
+    """Rule 3: the white speckle that clings to the character's outer edge.
+
+    A 4 px band follows the silhouette of the largest alpha component (the
+    character). A near-white connected piece is removed when it is attached to
+    the character and touches that band (the crescents and slivers beside the
+    wing), or when it is separate and touches the band, the cell border, or is
+    translucent (the prop fragments bleeding across the cell edge in the source
+    sheet leave translucent tails). Opaque separate pieces are props and stay:
+    the burp bubble and the smoke, and the character's own white parts (teeth,
+    sclera, deep highlights) never reach the band.
+    """
+    alpha = cell[..., 3]
+    char_components = label_components(alpha > 0)
+    char = component_mask(alpha > 0, [max(char_components, key=len)])
+    band = dilate(char, WHITE_BAND) & ~erode(char, WHITE_BAND)
+    near_white = near_white_mask(cell)
+    remove = np.zeros_like(near_white)
+    for pixels in label_components(near_white):
+        piece = component_mask(near_white, [pixels])
+        if len(pixels) >= WHITE_PROP_MAX:
+            continue  # a prop large enough to keep (smoke, bubble, file icon)
+        if (piece & char).any():
+            if (piece & band).any():
+                remove |= piece
+        elif (piece & band).any() or touches_border(piece) or alpha[piece].mean() < 200:
+            # Separate fringe: in the character band, bleeding across the cell
+            # edge, or a translucent tail of a prop that crossed the border.
+            # Opaque separate pieces are props and stay.
+            remove |= piece
+    cell[remove] = 0
+    return cell
 
 
 def drop_small_components(cell: np.ndarray) -> np.ndarray:
@@ -127,8 +205,8 @@ def remove_magenta_fringe(cell: np.ndarray) -> np.ndarray:
 
     The erosion repeats because removing a ring exposes the next one, so blob
     cores erode away too. A final sweep then drops any magenta left embedded
-    inside the body: those speckles are noise as well, and after the Lanczos
-    downscale their amplified alpha would show as magenta dots."""
+    inside the body: those speckles are noise as well, and the character
+    palette contains no vivid magenta, so sweeping is safe."""
     for _ in range(60):
         alpha = cell[..., 3]
         fringe = magenta_mask(cell) & dilate(alpha == 0, FRINGE_RADIUS)
@@ -141,7 +219,8 @@ def remove_magenta_fringe(cell: np.ndarray) -> np.ndarray:
 
 def clean_cell(cell: np.ndarray) -> np.ndarray:
     cell = drop_small_components(cell.copy())
-    return remove_magenta_fringe(cell)
+    cell = remove_magenta_fringe(cell)
+    return remove_white_fringe(cell)
 
 
 def baseline_of(cell: np.ndarray) -> int:
@@ -156,23 +235,6 @@ def align_baseline(cell: np.ndarray, shift: int) -> np.ndarray:
     aligned = np.zeros_like(cell)
     aligned[shift:] = cell[: CELL - shift]
     return aligned
-
-
-def downscale(cell: np.ndarray) -> np.ndarray:
-    """Rule 4: Lanczos 512 -> 384 in premultiplied alpha space."""
-    alpha = cell[..., 3].astype(np.float32) / 255.0
-    premultiplied = np.empty_like(cell, dtype=np.float32)
-    premultiplied[..., 0] = cell[..., 0] * alpha
-    premultiplied[..., 1] = cell[..., 1] * alpha
-    premultiplied[..., 2] = cell[..., 2] * alpha
-    premultiplied[..., 3] = cell[..., 3]
-    resized = Image.fromarray(np.round(premultiplied).astype(np.uint8), "RGBA")
-    resized = resized.resize((OUT, OUT), Image.LANCZOS)
-    pixels = np.asarray(resized).astype(np.float32)
-    alpha = pixels[..., 3]
-    rgb = np.clip(pixels[..., :3], 0.0, alpha[..., None])
-    rgb = np.where(alpha[..., None] > 0, rgb * 255.0 / np.maximum(alpha, 1.0)[..., None], 0.0)
-    return np.dstack([np.round(rgb), alpha]).astype(np.uint8)
 
 
 def frame_path(row: int, col: int) -> Path:
@@ -193,11 +255,9 @@ def build() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for index, cell in enumerate(cleaned):
         row, col = divmod(index, GRID)
-        aligned = align_baseline(cell, target - baselines[index])
-        # The Lanczos downscale rings the silhouette, and unpremultiplying the
-        # 1-2 alpha ringing can amplify into vivid magenta dots, so the fringe
-        # rule runs a second time on the 384 output.
-        frame = remove_magenta_fringe(downscale(aligned))
+        # Full cell size: the overlay draws the sprite at up to 480 physical
+        # pixels on a 2x display, so a downscaled frame would be upscaled.
+        frame = align_baseline(cell, target - baselines[index])
         Image.fromarray(frame).save(frame_path(row, col), optimize=True)
     print(f"wrote {GRID * GRID} frames to {OUT_DIR}")
 
@@ -213,10 +273,31 @@ def contact_sheet() -> None:
     print(f"wrote contact sheet to {CONTACT}")
 
 
+def near_white_on_dark(pixels: np.ndarray) -> np.ndarray:
+    """Pixels that read as near-white once composited over the dark desktop."""
+    alpha = pixels[..., 3].astype(np.float32) / 255.0
+    composite = (
+        pixels[..., :3].astype(np.float32) * alpha[..., None]
+        + np.array(DARK, dtype=np.float32) * (1.0 - alpha[..., None])
+    )
+    return (composite > 200).all(axis=2) & (pixels[..., 3] > 0)
+
+
+def prop_mask(pixels: np.ndarray) -> np.ndarray:
+    """Near-white components large enough to be props (icons, smoke, bubble)."""
+    near_white = near_white_mask(pixels)
+    out = np.zeros_like(near_white)
+    for comp in label_components(near_white):
+        if len(comp) >= WHITE_PROP_MAX:
+            out |= component_mask(near_white, [comp])
+    return out
+
+
 def verify() -> int:
     """Script check of the built frames; returns the number of failures."""
     failures = []
     baselines = []
+    worst_edge = 0
     for row in range(GRID):
         for col in range(GRID):
             path = frame_path(row, col)
@@ -234,15 +315,29 @@ def verify() -> int:
             edge = magenta_mask(pixels) & dilate(alpha == 0, FRINGE_RADIUS)
             if edge.any():
                 failures.append(f"{label}: {int(edge.sum())} magenta edge pixels remain")
+            # The white-fringe check: near-white pixels on a dark background in
+            # the 4 px band along the character's silhouette, props excluded.
+            # The burp/smoke cells (row 7, cols 3-6) are exempt: their white
+            # props legitimately reach the band.
+            if not (row == 7 and 3 <= col <= 6):
+                char = component_mask(alpha > 0, [max(label_components(alpha > 0), key=len)])
+                band = dilate(char, WHITE_BAND) & ~erode(char, WHITE_BAND)
+                white_edge = int(
+                    (near_white_on_dark(pixels) & band & ~prop_mask(pixels)).sum()
+                )
+                worst_edge = max(worst_edge, white_edge)
+                if white_edge > EDGE_LIMIT:
+                    failures.append(f"{label}: {white_edge} near-white edge pixels on dark")
             baselines.append(baseline_of(pixels))
     spread = max(baselines) - min(baselines)
     print(f"baseline spread across 64 frames: {spread} px (limit 1)")
+    print(f"worst near-white edge count outside the burp/smoke cells: {worst_edge} (limit {EDGE_LIMIT})")
     if spread > 1:
         failures.append(f"baseline spread {spread} px > 1")
     for failure in failures:
         print(f"FAIL {failure}")
     if not failures:
-        print("PASS: 64 frames, 384x384, transparent corners, no magenta edge, baseline aligned")
+        print("PASS: 64 frames, 512x512, transparent corners, no magenta edge, no white edge, baseline aligned")
     return len(failures)
 
 

@@ -13,6 +13,8 @@ use std::time::Duration;
 use iced::window::Screenshot;
 
 use crate::app::{App, Message};
+use crate::overlay::poses;
+use crate::overlay::view;
 use crate::widgets::nav_item::Pane;
 
 /// How long the app waits after a state change before capturing, so the new
@@ -57,6 +59,21 @@ pub const POSES_FILE: &str = "overlay-poses.png";
 /// The overlay window screenshot's file name.
 pub const WINDOW_FILE: &str = "overlay-window.png";
 
+/// The GIF stage: frames per second and seconds per state, per the task
+/// (2.5 s per state at 30 fps).
+pub const ANIM_FPS: u32 = 30;
+pub const ANIM_SECONDS: f32 = 2.5;
+/// The GIF window's size in logical pixels.
+pub const ANIM_SIZE: f32 = 300.0;
+/// How long the GIF window gets after a pose is set before its capture: the
+/// snapshot tick redraws at 30 fps, so one tick plus a margin.
+pub const ANIM_SETTLE: Duration = Duration::from_millis(60);
+/// The mid-grey background the GIF frames are reviewed on.
+pub const ANIM_BACKGROUND: iced::Color = iced::Color::from_rgb(0.5, 0.5, 0.5);
+
+/// The frames per GIF state: [`ANIM_SECONDS`] at [`ANIM_FPS`].
+pub const ANIM_FRAMES: usize = (ANIM_SECONDS * ANIM_FPS as f32) as usize;
+
 /// Which snapshot stage is running.
 #[derive(Debug, Clone)]
 pub enum Stage {
@@ -66,6 +83,8 @@ pub enum Stage {
     Sheet,
     /// The overlay window is open; capture it next.
     Overlay,
+    /// The GIF window is open; capture the next animation frame next.
+    Anim,
 }
 
 /// Snapshot mode state: the output directory, the stage and the sheet window.
@@ -76,6 +95,15 @@ pub struct Run {
     pub stage: Stage,
     /// The contact-sheet window, once opened.
     pub sheet_window: Option<iced::window::Id>,
+    /// The GIF window, once opened.
+    pub anim_window: Option<iced::window::Id>,
+    /// The pose the GIF window currently draws.
+    pub anim_pose: Option<crate::overlay::anim::Pose>,
+    /// The GIF state being recorded, and the frame within it.
+    pub anim_state: usize,
+    pub anim_frame: usize,
+    /// The RGBA frames collected for the current GIF state.
+    pub anim_frames: Vec<u8>,
 }
 
 /// The snapshot directory from `DRACTION_SNAPSHOT_DIR`, if set and non-empty.
@@ -116,6 +144,8 @@ enum Captured {
     Sheet,
     /// The overlay window.
     Overlay,
+    /// One GIF frame.
+    Anim,
 }
 
 /// Snapshot mode: start the capture sequence with the first shot.
@@ -124,6 +154,11 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
         dir,
         stage: Stage::Panes { index: 0 },
         sheet_window: None,
+        anim_window: None,
+        anim_pose: None,
+        anim_state: 0,
+        anim_frame: 0,
+        anim_frames: Vec::new(),
     });
     apply(state, &SHOTS[0]);
     settle()
@@ -135,6 +170,7 @@ pub fn capture(state: &App) -> iced::Task<Message> {
         tracing::error!("snapshot capture without a window id");
         return iced::Task::none();
     };
+    tracing::debug!(?window_id, "snapshot capture requested");
     iced::window::screenshot(window_id).map(Message::SnapshotShot)
 }
 
@@ -149,6 +185,7 @@ pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
         Stage::Panes { index } => Captured::Pane(*index),
         Stage::Sheet => Captured::Sheet,
         Stage::Overlay => Captured::Overlay,
+        Stage::Anim => Captured::Anim,
     };
 
     match captured {
@@ -181,8 +218,45 @@ pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
         }
         Captured::Overlay => {
             save_shot(&dir, screenshot, WINDOW_FILE);
-            tracing::info!("snapshot mode complete");
-            std::process::exit(0);
+            // The GIF stage records every state on a dedicated window.
+            if let Some(run) = state.snapshot.as_mut() {
+                run.stage = Stage::Anim;
+                run.anim_pose = Some(poses::pose_at(poses::STATES[0], 0.0));
+            }
+            open_anim(state)
+        }
+        Captured::Anim => {
+            let Some(run) = state.snapshot.as_mut() else {
+                return iced::Task::none();
+            };
+            tracing::debug!(
+                state = run.anim_state,
+                frame = run.anim_frame,
+                "anim frame captured"
+            );
+            run.anim_frames.extend_from_slice(&resize_frame(screenshot));
+            run.anim_frame += 1;
+            if run.anim_frame < ANIM_FRAMES {
+                let t = run.anim_frame as f32 / ANIM_FPS as f32;
+                run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], t));
+                return settle_with(ANIM_SETTLE);
+            }
+            // The state's frames are complete: encode its GIF.
+            let name = format!("overlay-anim-{}.gif", poses::label(poses::STATES[run.anim_state]));
+            let frames = std::mem::take(&mut run.anim_frames);
+            if let Err(error) = encode_gif(&run.dir, &name, &frames) {
+                tracing::error!(%error, %name, "snapshot gif encode failed");
+                std::process::exit(1);
+            }
+            tracing::info!(%name, "snapshot saved");
+            run.anim_state += 1;
+            run.anim_frame = 0;
+            if run.anim_state >= poses::STATES.len() {
+                tracing::info!("snapshot mode complete");
+                std::process::exit(0);
+            }
+            run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], 0.0));
+            settle_with(ANIM_SETTLE)
         }
     }
 }
@@ -190,6 +264,11 @@ pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
 /// Snapshot mode: the contact-sheet window finished opening.
 pub fn sheet_opened() -> iced::Task<Message> {
     settle_with(POSES_SETTLE)
+}
+
+/// Snapshot mode: the GIF window finished opening; capture its first frame.
+pub fn anim_opened() -> iced::Task<Message> {
+    settle_with(ANIM_SETTLE)
 }
 
 /// Snapshot mode: wait for the window to render, then capture.
@@ -223,6 +302,7 @@ fn target(state: &App) -> Option<iced::window::Id> {
         Stage::Panes { .. } => state.window_id,
         Stage::Sheet => run.sheet_window,
         Stage::Overlay => state.overlay.window_id,
+        Stage::Anim => run.anim_window,
     }
 }
 
@@ -236,6 +316,96 @@ fn open_sheet(state: &mut App) -> iced::Task<Message> {
         run.sheet_window = Some(id);
     }
     opened.map(|_| Message::SnapshotSheetOpened)
+}
+
+/// Open the GIF window, sized to one animation frame.
+fn open_anim(state: &mut App) -> iced::Task<Message> {
+    let (id, opened) = iced::window::open(iced::window::Settings {
+        size: iced::Size::new(ANIM_SIZE, ANIM_SIZE),
+        ..iced::window::Settings::default()
+    });
+    if let Some(run) = state.snapshot.as_mut() {
+        run.anim_window = Some(id);
+    }
+    opened.map(|_| Message::SnapshotAnimOpened)
+}
+
+/// The GIF window's content: the overlay's own layers for the current pose on
+/// a mid-grey background, so the motion can be reviewed frame by frame.
+pub fn anim_view(state: &App) -> iced::Element<'static, Message> {
+    let Some(run) = state.snapshot.as_ref() else {
+        return iced::widget::Space::new()
+            .width(ANIM_SIZE)
+            .height(ANIM_SIZE)
+            .into();
+    };
+    let Some(pose) = run.anim_pose.as_ref() else {
+        return iced::widget::Space::new()
+            .width(ANIM_SIZE)
+            .height(ANIM_SIZE)
+            .into();
+    };
+    let anim_state = poses::STATES[run.anim_state.min(poses::STATES.len() - 1)];
+    let tokens = state.tokens();
+    let glow = (pose.glow >= 0.01).then_some(match anim_state {
+        poses::State::Fail | poses::State::TooBig => tokens.palette.danger,
+        _ => tokens.accent,
+    });
+    let t = run.anim_frame as f32 / ANIM_FPS as f32;
+    let sleep_phase =
+        (anim_state == poses::State::Sleep).then_some((t % 2.4) / 2.4);
+
+    iced::widget::container(view::anim_cell(pose, glow, sleep_phase, ANIM_SIZE))
+        .width(ANIM_SIZE)
+        .height(ANIM_SIZE)
+        .style(|_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(ANIM_BACKGROUND)),
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
+/// The GIF window's capture at the display scale, resized to the GIF's
+/// [`ANIM_SIZE`] box so the frames are 300x300 regardless of the scale factor.
+fn resize_frame(screenshot: &Screenshot) -> Vec<u8> {
+    use image::imageops::FilterType;
+    let image = match image::RgbaImage::from_raw(
+        screenshot.size.width,
+        screenshot.size.height,
+        screenshot.rgba.to_vec(),
+    ) {
+        Some(image) => image,
+        None => return screenshot.rgba.to_vec(),
+    };
+    let resized = image::imageops::resize(
+        &image,
+        ANIM_SIZE as u32,
+        ANIM_SIZE as u32,
+        FilterType::Triangle,
+    );
+    resized.into_raw()
+}
+
+/// Encode the collected RGBA frames as a looping GIF at [`ANIM_FPS`].
+fn encode_gif(dir: &Path, name: &str, frames: &[u8]) -> Result<(), String> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame};
+
+    let file = std::fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
+    let mut encoder = GifEncoder::new(file);
+    encoder
+        .set_repeat(Repeat::Infinite)
+        .map_err(|e| e.to_string())?;
+    let delay = Delay::from_numer_denom_ms(1000 / ANIM_FPS, 1);
+    let stride = (ANIM_SIZE as u32 * ANIM_SIZE as u32 * 4) as usize;
+    for chunk in frames.chunks(stride) {
+        let image = image::RgbaImage::from_raw(ANIM_SIZE as u32, ANIM_SIZE as u32, chunk.to_vec())
+            .ok_or_else(|| "a GIF frame has the wrong size".to_string())?;
+        encoder
+            .encode_frame(Frame::from_parts(image, 0, 0, delay))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Apply a shot's pane, theme and locale to the app — in memory only, so no

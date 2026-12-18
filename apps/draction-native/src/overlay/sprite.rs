@@ -102,8 +102,8 @@ mod tests {
                 let info = reader.info();
                 assert_eq!(
                     (info.width, info.height),
-                    (384, 384),
-                    "r{row}_c{col} is not 384x384"
+                    (512, 512),
+                    "r{row}_c{col} is not 512x512"
                 );
                 // RGBA8: four bytes per pixel, as in `snapshot.rs`.
                 let mut pixels = vec![0u8; (info.width * info.height * 4) as usize];

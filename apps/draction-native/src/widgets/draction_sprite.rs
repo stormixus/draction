@@ -3,15 +3,17 @@
 //! The 64 frame PNGs are embedded by [`crate::overlay::sprite`]; this module
 //! turns their bytes into iced image handles **once** (a `LazyLock` table, so
 //! each frame is decoded a single time and cached by the renderer) and composes
-//! the pose: the current frame crossfaded over the previous one, scaled by
-//! `sx`/`sy`, rotated, and offset by `dx`/`dy`.
+//! the pose: the current frame, scaled by `sx`/`sy`, rotated, and offset by
+//! `dx`/`dy`. Frame switches are instant — the springs carry the smoothness —
+//! because two half-transparent frames stacked in a crossfade let the
+//! background show through the body.
 //!
 //! The settings panes (Draky, About) use this for their hero preview; the
-//! overlay window will use the same component.
+//! overlay window uses the same component.
 
 use std::sync::LazyLock;
 
-use iced::widget::{container, image, Stack};
+use iced::widget::{container, image};
 use iced::{ContentFit, Padding};
 
 use crate::overlay::anim::Pose;
@@ -40,34 +42,21 @@ pub fn frame_handle(frame: (u8, u8)) -> image::Handle {
 /// Render `pose` as a sprite of `base` logical pixels.
 ///
 /// `sx`/`sy` stretch the frame (volume is preserved by the engine), `rot_deg`
-/// rotates it, and `dx`/`dy` shift it. During the 60 ms crossfade the previous
-/// frame shows through at `1 - crossfade`.
+/// rotates it, and `dx`/`dy` shift it. The frame shows at full opacity: a
+/// crossfade would stack two half-transparent frames and let the background
+/// through the body.
 pub fn pose_sprite<'a>(pose: &Pose, base: f32) -> El<'a> {
     let width = base * pose.sx;
     let height = base * pose.sy;
     let rotation = pose.rot_deg.to_radians();
 
-    let current = image(frame_handle(pose.frame))
+    let sprite = image(frame_handle(pose.frame))
         .width(width)
         .height(height)
         .content_fit(ContentFit::Fill)
-        .rotation(rotation)
-        .opacity(pose.crossfade);
+        .rotation(rotation);
 
-    // Only stack a second image while a crossfade is actually running.
-    let sprite: El<'a> = if pose.crossfade >= 1.0 || pose.prev_frame == pose.frame {
-        current.into()
-    } else {
-        let previous = image(frame_handle(pose.prev_frame))
-            .width(width)
-            .height(height)
-            .content_fit(ContentFit::Fill)
-            .rotation(rotation)
-            .opacity(1.0 - pose.crossfade);
-        Stack::with_children(vec![previous.into(), current.into()]).into()
-    };
-
-    offset(sprite, pose.dx, pose.dy)
+    offset(sprite.into(), pose.dx, pose.dy)
 }
 
 /// Shift a sprite by `(dx, dy)` px.

@@ -41,6 +41,14 @@ pub const SLEEP_AFTER: Duration = Duration::from_secs(300);
 /// persisted and the corner snap (if any) starts.
 pub const SETTLE_DELAY: Duration = Duration::from_millis(250);
 
+/// The overlay animation tick intervals, per the CPU budget: 60 fps while an
+/// active state runs, 20 fps for idle breathing, 4 fps in sleep. The tick
+/// subscription is keyed by the interval, so a change restarts the stream at
+/// the new rate.
+pub const TICK_ACTIVE: Duration = Duration::from_millis(16);
+pub const TICK_IDLE: Duration = Duration::from_millis(50);
+pub const TICK_SLEEP: Duration = Duration::from_millis(250);
+
 /// An in-flight corner-snap animation: glide from `from` to `to`, starting at
 /// `started`. The position is a pure function of the elapsed time, so a dropped
 /// `Moved` event never stalls it.
@@ -381,6 +389,36 @@ impl Overlay {
             static_pose(self.animator.state())
         } else {
             self.pose
+        }
+    }
+
+    /// The animation state the overlay is in, for the view's state-tinted
+    /// layers (the glow colour, the sleep float).
+    pub fn state(&self) -> anim::State {
+        self.animator.state()
+    }
+
+    /// Time spent in the current animation state, for the sleep float.
+    pub fn state_elapsed(&self) -> Duration {
+        self.animator.state_elapsed(self.started.elapsed())
+    }
+
+    /// The animation tick interval: 60 fps while an active state runs (hover,
+    /// eating, success, fail, too big, wave, a drag snap), 20 fps for idle
+    /// breathing, 4 fps in sleep.
+    pub fn tick_interval(&self) -> Duration {
+        if self.snapping() {
+            return TICK_ACTIVE;
+        }
+        match self.animator.state() {
+            anim::State::Hover
+            | anim::State::Eating
+            | anim::State::Success
+            | anim::State::Fail
+            | anim::State::TooBig
+            | anim::State::Wave => TICK_ACTIVE,
+            anim::State::Sleep => TICK_SLEEP,
+            anim::State::Idle => TICK_IDLE,
         }
     }
 

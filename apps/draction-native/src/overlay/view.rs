@@ -15,6 +15,7 @@
 //! `main::theme`) lets the desktop show through.
 
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use iced::widget::canvas::path::Arc;
 use iced::widget::canvas::{Frame, Path, Stroke};
@@ -22,7 +23,7 @@ use iced::widget::{Space, Stack, button, canvas, column, container, image, mouse
 use iced::{Color, ContentFit, Fill, Padding, Radians};
 
 use crate::app::{App, Message, draky_scale};
-use crate::overlay::anim::Pose;
+use crate::overlay::anim::{self, Pose};
 use crate::overlay::behavior::Phase;
 use crate::overlay::phrases;
 use crate::overlay::{OverlayToast, TOAST_ENTRANCE, BASE_SIZE};
@@ -48,11 +49,28 @@ pub fn view(state: &App) -> El<'_> {
     let window = BASE_SIZE * scale;
     let tokens = state.tokens();
 
+    // The state glow: a soft radial behind the feet, tinted by the state and
+    // scaled by the engine's glow channel (0.35 alpha at full intensity). It
+    // goes under the sprite; the "z Z" float and the behavior layers go over.
+    let mut layers: Vec<El<'_>> = Vec::new();
+    if pose.glow >= 0.01 {
+        layers.push(glow_layer(
+            pose.glow,
+            glow_color(state.overlay.state(), tokens),
+            window,
+        ));
+    }
+
     // The sprite is the drag surface: a left press drags the window.
     let sprite = overlay_sprite(&pose, SPRITE_BASE * scale, window);
-    let mut layers: Vec<El<'_>> = vec![mouse_area(sprite)
-        .on_press(Message::OverlayPressed)
-        .into()];
+    layers.push(mouse_area(sprite).on_press(Message::OverlayPressed).into());
+
+    // The sleep "z Z" float: rises 18 px and fades over 2.4 s, repeating.
+    if !reduce_motion && state.overlay.state() == anim::State::Sleep {
+        let period = SLEEP_FLOAT_PERIOD.as_secs_f32();
+        let phase = (state.overlay.state_elapsed().as_secs_f32() % period) / period;
+        layers.push(sleep_float_layer(phase, window));
+    }
 
     // While eating: the progress ring, the percent and the reaction bubble.
     if state.overlay.flow.phase() == Phase::Eating {
@@ -198,37 +216,24 @@ pub fn pose_cell(pose: &Pose, cell: f32) -> El<'static> {
 /// Render `pose` as a sprite anchored at the bottom of a `window` px box.
 ///
 /// The image is stretched to `base * sx` by `base * sy` with
-/// [`ContentFit::Fill`] (the non-uniform squash), rotated by `rot_deg`, and
-/// crossfaded over the previous frame through opacity. The feet stay planted:
-/// the space above the sprite is `window - rotated_height + dy`, so a squash
-/// moves the top down while the bottom edge stays at the window's bottom, and
-/// `dy` lifts (dy < 0) or sinks (dy > 0) the whole sprite. `dx` shifts it
-/// sideways through asymmetric padding on the horizontally centred column.
+/// [`ContentFit::Fill`] (the non-uniform squash) and rotated by `rot_deg`. The
+/// frame shows at full opacity: a crossfade would stack two half-transparent
+/// frames and let the background through the body. The feet stay planted: the
+/// space above the sprite is `window - rotated_height + dy`, so a squash moves
+/// the top down while the bottom edge stays at the window's bottom, and `dy`
+/// lifts (dy < 0) or sinks (dy > 0) the whole sprite. `dx` shifts it sideways
+/// through asymmetric padding on the horizontally centred column.
 fn overlay_sprite(pose: &Pose, base: f32, window: f32) -> El<'static> {
     let width = base * pose.sx;
     let height = base * pose.sy;
     let rotation = pose.rot_deg.to_radians();
 
-    let current = image(draction_sprite::frame_handle(pose.frame))
+    let sprite: El<'static> = image(draction_sprite::frame_handle(pose.frame))
         .width(width)
         .height(height)
         .content_fit(ContentFit::Fill)
         .rotation(rotation)
-        .opacity(pose.crossfade);
-
-    // Only stack a second image while a crossfade is actually running.
-    let sprite: El<'static> =
-        if pose.crossfade >= 1.0 || pose.prev_frame == pose.frame {
-            current.into()
-        } else {
-            let previous = image(draction_sprite::frame_handle(pose.prev_frame))
-                .width(width)
-                .height(height)
-                .content_fit(ContentFit::Fill)
-                .rotation(rotation)
-                .opacity(1.0 - pose.crossfade);
-            Stack::with_children(vec![previous.into(), current.into()]).into()
-        };
+        .into();
 
     // Horizontal offset: asymmetric padding shifts the centred sprite by dx.
     let sprite = if pose.dx.abs() >= 0.5 {
@@ -254,6 +259,126 @@ fn overlay_sprite(pose: &Pose, base: f32, window: f32) -> El<'static> {
         .height(window)
         .align_x(iced::alignment::Horizontal::Center)
         .into()
+}
+
+/// The sleep "z Z" float: rises [`SLEEP_FLOAT_RISE`] px and fades over
+/// [`SLEEP_FLOAT_PERIOD`], repeating while Draky sleeps.
+const SLEEP_FLOAT_PERIOD: Duration = Duration::from_millis(2400);
+const SLEEP_FLOAT_RISE: f32 = 18.0;
+
+/// The glow tint for a state: danger for fail and too big, accent otherwise
+/// (eating, success and wave glow with the accent).
+fn glow_color(state: anim::State, tokens: &Tokens) -> Color {
+    match state {
+        anim::State::Fail | anim::State::TooBig => tokens.palette.danger,
+        _ => tokens.accent,
+    }
+}
+
+/// The state glow layer: a soft radial behind the feet.
+fn glow_layer(intensity: f32, color: Color, window: f32) -> El<'static> {
+    canvas(Glow { intensity, color })
+        .width(window)
+        .height(window)
+        .into()
+}
+
+/// The sleep "z Z" layer at loop phase `phase` (0..1): a small white "z Z"
+/// above the head that rises and fades on a 2.4 s loop.
+fn sleep_float_layer(phase: f32, window: f32) -> El<'static> {
+    let alpha = 1.0 - phase;
+    let rise = SLEEP_FLOAT_RISE * phase;
+    column![
+        Space::new().height((window * 0.16 - rise).max(0.0)),
+        text("z Z")
+            .size(type_scale::SM)
+            .color(Color::WHITE.scale_alpha(alpha)),
+        Space::new().height(Fill),
+    ]
+    .align_x(iced::alignment::Horizontal::Right)
+    .width(window)
+    .height(window)
+    .padding(Padding {
+        right: window * 0.16,
+        ..Padding::default()
+    })
+    .into()
+}
+
+/// The overlay's layers for one pose on a `cell` box, for the snapshot GIF
+/// stage: the glow (when `glow` is given and the pose carries intensity), the
+/// sprite and the sleep float (when `sleep_phase` is given).
+pub fn anim_cell(
+    pose: &Pose,
+    glow: Option<Color>,
+    sleep_phase: Option<f32>,
+    cell: f32,
+) -> El<'static> {
+    let mut layers: Vec<El<'static>> = Vec::new();
+    if let Some(color) = glow {
+        layers.push(glow_layer(pose.glow, color, cell));
+    }
+    layers.push(pose_cell(pose, cell));
+    if let Some(phase) = sleep_phase {
+        layers.push(sleep_float_layer(phase, cell));
+    }
+    Stack::with_children(layers).into()
+}
+
+/// The state glow: concentric filled circles approximating a soft radial
+/// behind the feet. iced 0.14 has no radial gradient fill, so the falloff is
+/// built from [`GLOW_RINGS`] stacked circles whose alphas accumulate to
+/// `GLOW_MAX_ALPHA * intensity * (1 - (r/R)^2)`.
+struct Glow {
+    /// The engine's glow channel, 0..1.
+    intensity: f32,
+    /// Accent or danger, by state.
+    color: Color,
+}
+
+/// The glow's peak alpha at full intensity, per the spec (0.35 max).
+const GLOW_MAX_ALPHA: f32 = 0.35;
+/// The number of stacked circles the radial falloff is built from.
+const GLOW_RINGS: usize = 12;
+
+impl iced::widget::canvas::Program<Message> for Glow {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry<iced::Renderer>> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        // Behind the feet: the sprite is bottom-anchored, so the feet sit near
+        // the window's bottom edge.
+        let center = iced::Point::new(
+            bounds.size().width / 2.0,
+            bounds.size().height * 0.88,
+        );
+        let radius = bounds.size().width * 0.40;
+        let max_alpha = GLOW_MAX_ALPHA * self.intensity.clamp(0.0, 1.0);
+
+        // Largest circle first; each fill adds its share of the falloff so the
+        // accumulated alpha at radius r is `max_alpha * (1 - (r/R)^2)`.
+        for ring in (0..GLOW_RINGS).rev() {
+            let inner = (ring + 1) as f32 / GLOW_RINGS as f32;
+            let outer = (ring + 2) as f32 / GLOW_RINGS as f32;
+            let delta = max_alpha * (outer * outer - inner * inner);
+            if delta <= 0.0 {
+                continue;
+            }
+            frame.fill(
+                &Path::circle(center, radius * inner),
+                self.color.scale_alpha(delta),
+            );
+        }
+
+        vec![frame.into_geometry()]
+    }
 }
 
 /// The thin circular progress ring drawn around Draky while she eats: a faint

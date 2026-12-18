@@ -178,10 +178,8 @@ fn frame_indexes_stay_on_the_sheet() {
         for _ in 0..200 {
             now += 0.016;
             let pose = animator.tick(Duration::from_secs_f32(now));
-            for (row, col) in [pose.frame, pose.prev_frame] {
-                assert!(row < 8 && col < 8, "{state:?} produced frame ({row}, {col})");
-            }
-            assert!((0.0..=1.0).contains(&pose.crossfade));
+            let (row, col) = pose.frame;
+            assert!(row < 8 && col < 8, "{state:?} produced frame ({row}, {col})");
             assert!((0.0..=1.0).contains(&pose.glow));
         }
     }
@@ -228,17 +226,19 @@ fn blink_intervals_stay_in_bounds() {
     }
 }
 
-/// A fresh animator in idle shows its frame at full opacity: with
-/// `frame == prev_frame` there is nothing to blend, so the crossfade is
-/// complete even at t = 0 (the view draws the single frame at `crossfade`).
+/// Frame switches are instant: the pose at a time inside a frame slot shows
+/// exactly that slot's frame, with no blend from the previous one.
 #[test]
-fn a_fresh_idle_animator_is_visible_at_t_zero() {
+fn frame_switches_are_instant() {
     let mut animator = Animator::new(config(), 7);
-    animator.reset(State::Idle, Duration::ZERO);
-    let pose = animator.tick(Duration::ZERO);
-    assert_eq!(pose.frame, (0, 0));
-    assert_eq!(pose.prev_frame, pose.frame);
-    assert_eq!(pose.crossfade, 1.0);
+    animator.reset(State::Wave, Duration::ZERO);
+    // The wave cycles [0,5..7] at 140 ms; at 0.2 s the second slot shows.
+    let pose = animator.tick(Duration::from_secs_f32(0.2));
+    assert_eq!(pose.frame, (0, 6));
+    // And one tick later the pose is the new slot at full strength: no
+    // crossfade channel exists to blend with.
+    let pose = animator.tick(Duration::from_secs_f32(0.2));
+    assert_eq!(pose.frame, (0, 6));
 }
 
 /// With `file_type_munch` on, the chew frames follow the first file's type:

@@ -9,7 +9,8 @@
 
 use std::time::Duration;
 
-use super::anim::{Animator, Config, FileKind, Pose, State};
+use super::anim::{Animator, Config, FileKind, Pose};
+pub use super::anim::State;
 use super::OVERLAY_SEED;
 
 /// The states in sheet order, one row each.
@@ -76,6 +77,25 @@ pub fn samples() -> Vec<(State, Vec<Pose>)> {
         .collect()
 }
 
+/// The pose of `state` at time `t` (seconds since the state started), taken at
+/// the first 30 fps grid point at or after `t` — the same grid the overlay
+/// window ticks on. Used by the snapshot GIF stage.
+pub fn pose_at(state: State, t: f32) -> Pose {
+    let mut animator = Animator::new(config(), OVERLAY_SEED);
+    animator.reset(state, Duration::ZERO);
+    if state == State::Eating {
+        // The typed chew columns (row 3) show the file-type munch.
+        animator.set_eating_file(FileKind::Pdf);
+    }
+    let mut now = 0.0;
+    let mut pose = animator.tick(Duration::ZERO);
+    while now + 1e-4 < t {
+        now += GRID;
+        pose = animator.tick(Duration::from_secs_f64(now as f64));
+    }
+    pose
+}
+
 /// Advance a fresh animator through `times` on the 30 fps grid, collecting the
 /// pose at the first grid point at or after each sample time.
 fn sample_state(state: State, times: &[f32]) -> Vec<Pose> {
@@ -131,7 +151,6 @@ mod tests {
         for (state, poses) in samples() {
             for pose in &poses {
                 assert!(pose.frame.0 < 8 && pose.frame.1 < 8);
-                assert!(pose.prev_frame.0 < 8 && pose.prev_frame.1 < 8);
                 assert!(pose.sx.is_finite() && pose.sy.is_finite());
                 assert!(pose.sy > 0.0, "{} sy collapsed", label(state));
                 assert!(pose.rot_deg.is_finite() && pose.dx.is_finite() && pose.dy.is_finite());
