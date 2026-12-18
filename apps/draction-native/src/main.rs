@@ -20,6 +20,7 @@ mod safety_reason;
 mod shell;
 mod snapshot;
 mod snapshot_flicker;
+mod snapshot_flicker_lottie;
 mod snapshot_gif;
 mod snapshot_seed;
 mod snapshot_shots;
@@ -136,6 +137,13 @@ fn view(state: &App, window: window::Id) -> Element<'_, Message> {
         == Some(window)
     {
         crate::snapshot_flicker::view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.flicker_lottie.as_ref().and_then(|f| f.window))
+        == Some(window)
+    {
+        crate::snapshot_flicker_lottie::view(state)
     } else {
         shell::view(state, state.tokens())
     }

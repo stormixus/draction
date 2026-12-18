@@ -13,6 +13,7 @@
 
 pub mod anim;
 pub mod behavior;
+pub mod lottie;
 pub mod phrases;
 pub mod platform;
 pub mod poses;

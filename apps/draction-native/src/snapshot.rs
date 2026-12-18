@@ -39,6 +39,8 @@ pub enum Only {
     Overlay,
     /// The flicker check: every frame in a dedicated window.
     Flicker,
+    /// The Lottie flicker check: the Draky Lottie display in a dedicated window.
+    FlickerLottie,
 }
 
 /// The `DRACTION_SNAPSHOT_ONLY` value, if it names a known part.
@@ -47,6 +49,7 @@ pub fn only_from_env() -> Option<Only> {
         Some("panes") => Some(Only::Panes),
         Some("overlay") => Some(Only::Overlay),
         Some("flicker") => Some(Only::Flicker),
+        Some("flicker-lottie") => Some(Only::FlickerLottie),
         _ => None,
     }
 }
@@ -92,6 +95,8 @@ pub struct Run {
     pub anim_frames: Vec<u8>,
     /// The flicker run, when `DRACTION_SNAPSHOT_ONLY=flicker`.
     pub flicker: Option<crate::snapshot_flicker::Run>,
+    /// The Lottie flicker run, when `DRACTION_SNAPSHOT_ONLY=flicker-lottie`.
+    pub flicker_lottie: Option<crate::snapshot_flicker_lottie::Run>,
 }
 
 /// The snapshot directory from `DRACTION_SNAPSHOT_DIR`, if set and non-empty.
@@ -128,7 +133,10 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
     } else {
         Stage::Panes { index: 0 }
     };
-    let first = (only != Some(Only::Overlay) && only != Some(Only::Flicker)).then(|| shots[0]);
+    let first = (only != Some(Only::Overlay)
+        && only != Some(Only::Flicker)
+        && only != Some(Only::FlickerLottie))
+        .then(|| shots[0]);
     state.snapshot = Some(Run {
         dir,
         only,
@@ -141,9 +149,13 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
         anim_frame: 0,
         anim_frames: Vec::new(),
         flicker: None,
+        flicker_lottie: None,
     });
     if only == Some(Only::Flicker) {
         return crate::snapshot_flicker::start(state);
+    }
+    if only == Some(Only::FlickerLottie) {
+        return crate::snapshot_flicker_lottie::start(state);
     }
     if let Some(shot) = first {
         apply(state, &shot);

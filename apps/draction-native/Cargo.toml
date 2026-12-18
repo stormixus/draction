@@ -36,6 +36,11 @@ iced = { version = "0.14", features = ["tokio", "canvas", "svg", "image"] }
 iced_core = "0.14"
 # The snapshot GIF stage encodes the animation reviews with its gif encoder.
 image = "0.25"
+# The Draky Lottie runtime (step 8-2): LottieFiles' dotlottie-rs, pinned to the
+# v0.1.62 release tag. ThorVG's CPU renderer draws into a software buffer; the
+# `ABGR8888S` colorspace gives straight-alpha RGBA, which is what iced wants.
+# Default features (software canvas, Lottie loader, expressions, fonts).
+dotlottie-rs = "=0.1.62"
 # Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
 png = "0.17"
 # The system tray icon and its menu (step 5); its re-exported `menu` module is

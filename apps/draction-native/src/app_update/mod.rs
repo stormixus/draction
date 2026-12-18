@@ -125,6 +125,21 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::SnapshotFlickerShot(screenshot) => {
             crate::snapshot_flicker::shot(state, &screenshot)
         }
+        Message::SnapshotFlickerLottieOpened => crate::snapshot_flicker_lottie::opened(state),
+        Message::SnapshotFlickerLottieCapture => {
+            let window = state
+                .snapshot
+                .as_ref()
+                .and_then(|run| run.flicker_lottie.as_ref())
+                .and_then(|flicker| flicker.window);
+            match window {
+                Some(id) => iced::window::screenshot(id).map(Message::SnapshotFlickerLottieShot),
+                None => iced::Task::none(),
+            }
+        }
+        Message::SnapshotFlickerLottieShot(screenshot) => {
+            crate::snapshot_flicker_lottie::shot(state, &screenshot)
+        }
 
 
         // Every other variant is handled by a domain module above; listing

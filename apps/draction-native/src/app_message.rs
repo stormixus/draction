@@ -378,6 +378,12 @@ pub enum Message {
     SnapshotFlickerCapture,
     /// A flicker capture arrived.
     SnapshotFlickerShot(iced::window::Screenshot),
+    /// The Lottie flicker window finished opening.
+    SnapshotFlickerLottieOpened,
+    /// The Lottie flicker settle elapsed: capture the window.
+    SnapshotFlickerLottieCapture,
+    /// A Lottie flicker capture arrived.
+    SnapshotFlickerLottieShot(iced::window::Screenshot),
     /// The overlay's sprite widget saw a view-affecting behavior transition
     /// (the outcome toast appearing or expiring, the drop phase changing) and
     /// needs the view rebuilt. The animation itself is widget-driven and does

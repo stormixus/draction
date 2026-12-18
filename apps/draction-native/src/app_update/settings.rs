@@ -61,9 +61,12 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             // Snapshot mode takes over once the settings are in memory: the
             // first shot is applied and the capture sequence starts. After the
             // pane shots it renders the Draky contact sheet and screenshots
-            // the overlay window. The flicker check needs no output directory.
-            let flicker_only =
-                crate::snapshot::only_from_env() == Some(crate::snapshot::Only::Flicker);
+            // the overlay window. The flicker checks need no output directory.
+            let flicker_only = matches!(
+                crate::snapshot::only_from_env(),
+                Some(crate::snapshot::Only::Flicker)
+                    | Some(crate::snapshot::Only::FlickerLottie)
+            );
             if let Some(dir) = snapshot_dir {
                 tracing::info!(dir = %dir.display(), "snapshot mode starting");
                 tasks.push(crate::snapshot::start(state, dir));
