@@ -17,7 +17,14 @@ Design notes
 * Palette: teal body, peach belly and horns, orange wings, big eyes.
 * Layers (parented): tail, back wing, body, belly, arm, front wing, head,
   jaw, eyes, eyelids, horns. ``body`` is the root; ``head`` parents the face
-  parts; the rest parent to ``body``.
+  parts; the rest parent to ``body``. A twelfth unparented ``shadow`` layer
+  holds the soft contact shadow under the feet (step 9-2).
+* Step 9-2 detail pass (closer to the TEAL sprite character): shaded body
+  (a darker teal rim inside the body ellipse), belly segment grooves, curved
+  horns with rings, a back ridge of spikes, wing fingers over the membrane,
+  eyes with iris + pupil + highlight, nostrils, a mouth with tongue and
+  teeth, claws on the arms and toe bumps on the feet, and the contact
+  shadow. Shading is flat fills only: the runtime draws no gradients.
 * Loops (idle, hover, eat, sleep) close: their first and last pose match.
   One-shots (open_mouth, burp_success, fail_shake, wake) start from and
   return to the idle pose.
@@ -44,13 +51,18 @@ SAMPLE = 2  # frames between motion samples
 # -- Palette (0..1 RGBA) ----------------------------------------------------
 TEAL = [0.20, 0.72, 0.67, 1.0]  # body / head / tail / arms / eyelids
 TEAL_DARK = [0.13, 0.55, 0.52, 1.0]  # shading accents
-PEACH = [1.00, 0.80, 0.66, 1.0]  # belly / horns / chin
+TEAL_SHADE = [0.15, 0.60, 0.56, 1.0]  # body shade rim (step 9-2)
+PEACH = [1.00, 0.80, 0.66, 1.0]  # belly / horns / chin / claws
+PEACH_DARK = [0.91, 0.69, 0.51, 1.0]  # belly segments / horn rings
 ORANGE = [0.98, 0.60, 0.24, 1.0]  # wings
-ORANGE_DARK = [0.90, 0.47, 0.15, 1.0]  # wing ribs
-WHITE = [1.00, 1.00, 1.00, 1.0]  # eye sclera
+ORANGE_DARK = [0.90, 0.47, 0.15, 1.0]  # wing ribs / fingers
+WHITE = [1.00, 1.00, 1.00, 1.0]  # eye sclera / teeth / glint
 DARK = [0.16, 0.20, 0.24, 1.0]  # pupils / mouth interior
+AMBER = [0.93, 0.60, 0.22, 1.0]  # eye iris
 MOUTH = [0.55, 0.20, 0.24, 1.0]  # mouth interior (warm dark)
-BLUSH = [0.98, 0.55, 0.55, 0.55]  # cheek blush
+TONGUE = [0.87, 0.42, 0.44, 1.0]  # mouth tongue
+NOSTRIL = [0.10, 0.38, 0.36, 1.0]  # nostril dots
+SHADOW = [0.07, 0.11, 0.12, 1.0]  # contact shadow (opacity per ellipse)
 
 # -- Clips: name -> (start_frame, duration_frames, is_loop) -----------------
 # Order in the file and the marker order. Durations chosen so one-shots read
@@ -585,12 +597,32 @@ def build_layers(poses):
     body_p = trk(lambda p: [BODY_CX + p["body_dx"], BODY_BOTTOM + p["body_dy"], 0.0])
     body_s = trk(lambda p: [100.0 * p["body_sx"], 100.0 * p["body_sy"], 100.0])
     body_r = trk(lambda p: [p["body_rot"]])
+    # Step 9-2: a darker teal rim inside the body ellipse reads as shading
+    # around the belly plate; peach toe bumps peek below the body silhouette.
     body_shapes = [
+        _group([
+            _ellipse((220, 124), (0, 42)),
+            _fill(TEAL_SHADE),
+            _tr(),
+        ], nm="body_shade"),
+        # A shade band across the top of the body separates the head from the
+        # body; the head ellipse covers most of it, leaving a neck shadow.
+        _group([
+            _ellipse((200, 40), (0, -60)),
+            _fill(TEAL_SHADE),
+            _tr(),
+        ], nm="neck_shade"),
         _group([
             _ellipse((2 * BODY_RX, 2 * BODY_RY)),
             _fill(TEAL),
             _tr(),
-        ], nm="body")
+        ], nm="body"),
+        _group([
+            _ellipse((16, 10), (-16, 109)),
+            _ellipse((16, 10), (16, 109)),
+            _fill(PEACH),
+            _tr(),
+        ], nm="toes"),
     ]
     body = _layer(1, "body", None, body_shapes,
                   _ks(p=body_p, a=(0, BODY_RY), s=body_s, r=body_r))
@@ -610,7 +642,51 @@ def build_layers(poses):
         _group([tail_path, _fill(TEAL_DARK), _tr()], nm="tail"),
     ], _ks(p=tail_base, a=(0, 0), r=tail_r))
 
-    # -- back wing (child of body): behind the body, flaps with lag.
+    # -- belly (child of body): peach ellipse on the front with segment
+    # grooves (step 9-2): darker peach bars across the plate, on top of it.
+    belly = _layer(5, "belly", 1, [
+        _group([
+            _rect((110, 6), (0, -22), 3),
+            _rect((130, 6), (0, 0), 3),
+            _rect((110, 6), (0, 22), 3),
+            _fill(PEACH_DARK),
+            _tr(),
+        ], nm="belly_segments"),
+        _group([_ellipse((150, 138)), _fill(PEACH), _tr()], nm="belly"),
+    ], _ks(p=_wb(256, 402), a=(0, 0)))
+
+    # -- arm (child of body): two groups, each rotating at its own shoulder.
+    # Step 9-2: peach claws peek below each hand.
+    arm_l_shoulder = _wb(150, 360)
+    arm_r_shoulder = _wb(362, 360)
+    arm_l_r = trk(lambda p: [-p["arm_rot"]])
+    arm_r_r = trk(lambda p: [p["arm_rot"]])
+
+    def arm_group(side, shoulder, rot):
+        return _group([
+            _group([
+                _ellipse((9, 12), (-11, 52)),
+                _ellipse((9, 12), (0, 55)),
+                _ellipse((9, 12), (11, 52)),
+                _fill(PEACH),
+                _tr(),
+            ], nm="claws"),
+            _group([_ellipse((44, 62), (0, 28)), _fill(TEAL_SHADE), _tr()], nm="arm"),
+            _tr(p=shoulder, r=rot),
+        ], nm=f"arm_{'l' if side < 0 else 'r'}")
+
+    arm = _layer(6, "arm", 1, [
+        arm_group(-1, arm_l_shoulder, arm_l_r),
+        arm_group(1, arm_r_shoulder, arm_r_r),
+    ], _ks(p=(0, 0), a=(0, 0)))
+
+    # -- wings (children of body): membrane plus finger bones on top of it.
+    def wing_bones(tips):
+        bones = []
+        for tx, ty in tips:
+            bones.append(_path([(-2.5, 0), (2.5, 0), (tx + 2.5, ty), (tx - 2.5, ty)]))
+        return _group(bones + [_fill(ORANGE_DARK), _tr()], nm="wing_bones")
+
     wb_shoulder = _wb(198, 282)
     wb_path = _path([
         (0, 0), (-36, -42), (-84, -70), (-115, -60), (-100, -24), (-62, 3), (-24, 10),
@@ -620,30 +696,10 @@ def build_layers(poses):
     ))
     wb_r = trk(lambda p: [p["wing_back"]])
     back_wing = _layer(4, "back_wing", 1, [
+        wing_bones([(-32, -38), (-78, -62), (-100, -50)]),
         _group([wb_path, _fill(ORANGE), _tr()], nm="wing"),
     ], _ks(p=wb_shoulder, a=(0, 0), r=wb_r))
 
-    # -- belly (child of body): peach ellipse on the front.
-    belly = _layer(5, "belly", 1, [
-        _group([_ellipse((150, 138)), _fill(PEACH), _tr()], nm="belly"),
-    ], _ks(p=_wb(256, 402), a=(0, 0)))
-
-    # -- arm (child of body): two groups, each rotating at its own shoulder.
-    arm_l_shoulder = _wb(150, 360)
-    arm_r_shoulder = _wb(362, 360)
-    arm_l_r = trk(lambda p: [-p["arm_rot"]])
-    arm_r_r = trk(lambda p: [p["arm_rot"]])
-    arm = _layer(6, "arm", 1, [
-        _group([_ellipse((44, 62), (0, 28)), _fill(TEAL),
-                _tr(a=(0, 0), r=arm_l_r)], nm="arm_l"),
-        _group([_ellipse((44, 62), (0, 28)), _fill(TEAL),
-                _tr(a=(0, 0), r=arm_r_r)], nm="arm_r"),
-    ], _ks(p=(0, 0), a=(0, 0)))
-    # Position each arm group at its shoulder via the group transform's p.
-    arm["shapes"][0]["it"][2]["p"] = _static(list(arm_l_shoulder) + [0])
-    arm["shapes"][1]["it"][2]["p"] = _static(list(arm_r_shoulder) + [0])
-
-    # -- front wing (child of body): in front, mirrors the back wing.
     wf_shoulder = _wb(314, 282)
     wf_path = _path([
         (0, 0), (36, -42), (84, -70), (115, -60), (100, -24), (62, 3), (24, 10),
@@ -653,23 +709,55 @@ def build_layers(poses):
     ))
     wf_r = trk(lambda p: [-p["wing_front"]])
     front_wing = _layer(7, "front_wing", 1, [
+        wing_bones([(32, -38), (78, -62), (100, -50)]),
         _group([wf_path, _fill(ORANGE), _tr()], nm="wing"),
     ], _ks(p=wf_shoulder, a=(0, 0), r=wf_r))
 
     # -- head (child of body): bobs and tilts around the neck.
     head_p = trk(lambda p: [0.0, -65.0 - p["head_dy"], 0.0])
     head_r = trk(lambda p: [p["head_rot"]])
+    # Step 9-2: nostril dots on top of the head, a ridge of spikes peeking
+    # above the head silhouette (drawn under the head ellipse).
     head_shapes = [
+        _group([
+            _ellipse((10, 6), (-16, 44)),
+            _ellipse((10, 6), (16, 44)),
+            _fill(NOSTRIL),
+            _tr(),
+        ], nm="nostrils"),
         _group([_ellipse((2 * HEAD_RX, 2 * HEAD_RY)), _fill(TEAL), _tr()], nm="head"),
+        _group([
+            _path([(-28, -94), (-12, -94), (-20, -114)]),
+            _path([(-4, -100), (12, -100), (4, -122)]),
+            _path([(20, -94), (36, -94), (28, -114)]),
+            _fill(TEAL),
+            _tr(),
+        ], nm="ridge"),
     ]
     head = _layer(2, "head", 1, head_shapes,
                   _ks(p=head_p, a=(0, HEAD_RY), r=head_r))
 
-    # -- jaw (child of head): mouth interior opens, chin drops.
+    # -- jaw (child of head): mouth interior opens, chin drops. Step 9-2 adds
+    # upper teeth and a tongue. They scale with a threshold on the jaw so a
+    # closed mouth is a clean dark line: the teeth and tongue collapse to
+    # zero height until the mouth is open. The threshold (0.35) sits above the
+    # eat clip's closed-jaw value (0.3) so the chew loop still closes exactly.
     mouth_y = _wh(256, 258)[1]  # mouth line in head space
     mouth_sy = trk(lambda p: [100.0, 100.0 * (0.16 + 0.84 * p["jaw"])])
+    open_sy = trk(lambda p: [100.0, 100.0 * max(0.0, (p["jaw"] - 0.35) / 0.65)])
     chin_dy = trk(lambda p: [0.0, 18.0 * p["jaw"]])
     jaw = _layer(8, "jaw", 2, [
+        _group([
+            _path([(-20, 0), (-6, 0), (-13, 11)]),
+            _path([(4, 0), (18, 0), (11, 11)]),
+            _fill(WHITE),
+            _tr(a=(0, 0), s=open_sy),
+        ], nm="teeth"),
+        _group([
+            _ellipse((44, 20), (0, 32)),
+            _fill(TONGUE),
+            _tr(a=(0, 0), s=open_sy),
+        ], nm="tongue"),
         # Mouth interior: dark ellipse anchored at the top, opens downward.
         _group([
             _ellipse((66, 46), (0, 23)),
@@ -685,15 +773,16 @@ def build_layers(poses):
     ], _ks(p=(0.0, mouth_y), a=(0, 0)))
 
     # -- eyes (child of head): two big eyes. Lottie paints earlier items on
-    # top, so the stack is glint, pupil, sclera (sclera at the bottom). Each
-    # coloured part is its own subgroup so the fills do not accumulate.
+    # top, so the stack is glint, pupil, iris, sclera (sclera at the bottom).
+    # Each coloured part is its own subgroup so the fills do not accumulate.
     def eye_group(side):
         cx = _wh(256 + side * 48, 185)[0]
         cy = _wh(256, 185)[1]
         return _group([
-            _group([_ellipse((11, 11), (cx + side * 10, cy - 8)), _fill(WHITE), _tr()], nm="glint"),
-            _group([_ellipse((30, 34), (cx + side * 5, cy + 5)), _fill(DARK), _tr()], nm="pupil"),
-            _group([_ellipse((62, 70), (cx, cy)), _fill(WHITE), _tr()], nm="sclera"),
+            _group([_ellipse((11, 11), (cx + side * 10, cy - 9)), _fill(WHITE), _tr()], nm="glint"),
+            _group([_ellipse((22, 26), (cx + side * 5, cy + 4)), _fill(DARK), _tr()], nm="pupil"),
+            _group([_ellipse((44, 50), (cx + side * 4, cy + 2)), _fill(AMBER), _tr()], nm="iris"),
+            _group([_ellipse((68, 76), (cx, cy)), _fill(WHITE), _tr()], nm="sclera"),
             _tr(),
         ], nm=f"eye_{'l' if side < 0 else 'r'}")
 
@@ -705,29 +794,49 @@ def build_layers(poses):
         top = _wh(256, 185 - 35)[1]  # top of the eye
         sy = trk(lambda p, s=side: [100.0, 100.0 * p["eyelid"]])
         return _group([
-            _ellipse((64, 72), (0, 36)),
+            _ellipse((72, 82), (0, 38)),
             _fill(TEAL),
             _tr(p=(cx, top), a=(0, 0), s=sy),
         ], nm=f"lid_{'l' if side < 0 else 'r'}")
 
     eyelids = _layer(10, "eyelids", 2, [lid_group(-1), lid_group(1)], _ks(p=(0, 0)))
 
-    # -- horns (child of head): two peach cones, static relative to the head.
+    # -- horns (child of head): two curved peach horns with darker rings,
+    # static relative to the head (step 9-2). Wider and longer than the first
+    # pass so they read as dragon horns, not ears.
     def horn(side):
         base = _wh(256 + side * 52, 108)
         path = _path([
-            (-14, 0), (14, 0), (6, -38), (0, -50), (-6, -38),
+            (-22, 0), (22, 0), (17, -32), (8, -62), (-10, -36),
         ], tangents=(
-            [[0, 0], [0, 0], [-4, -10], [-2, -5], [-4, -10]],
-            [[0, 0], [0, 0], [4, -10], [2, -5], [4, -10]],
+            [[0, 0], [0, 0], [-3, -13], [-5, -9], [-4, -9]],
+            [[0, 0], [0, -13], [2, -13], [-3, -7], [-4, -7]],
         ))
-        return _group([path, _fill(PEACH), _tr(p=base, r=side * 12)], nm=f"horn_{'l' if side < 0 else 'r'}")
+        rings = _group([
+            _ellipse((30, 6), (1, -18)),
+            _ellipse((20, 6), (2, -36)),
+            _fill(PEACH_DARK),
+            _tr(),
+        ], nm="horn_rings")
+        return _group([
+            rings,
+            _group([path, _fill(PEACH), _tr()], nm="horn"),
+            _tr(p=base, r=side * 22),
+        ], nm=f"horn_{'l' if side < 0 else 'r'}")
 
     horns = _layer(11, "horns", 2, [horn(-1), horn(1)], _ks(p=(0, 0)))
 
+    # -- shadow (root, unparented): a soft contact shadow under the feet.
+    # Two stacked translucent ellipses stand in for a radial gradient (the
+    # runtime draws none). Static: it stays on the ground while the body moves.
+    shadow = _layer(12, "shadow", None, [
+        _group([_ellipse((230, 26)), _fill(SHADOW, 10), _tr()], nm="shadow_outer"),
+        _group([_ellipse((150, 16)), _fill(SHADOW, 13), _tr()], nm="shadow_core"),
+    ], _ks(p=(256, 492, 0), a=(0, 0)))
+
     # Draw order (top first): eyelids, eyes, jaw, head, horns, front wing,
-    # arm, belly, body, tail, back wing.
-    return [eyelids, eyes, jaw, head, horns, front_wing, arm, belly, body, tail, back_wing]
+    # arm, belly, body, tail, back wing, shadow.
+    return [eyelids, eyes, jaw, head, horns, front_wing, arm, belly, body, tail, back_wing, shadow]
 
 
 # -- Markers ------------------------------------------------------------------
@@ -796,7 +905,7 @@ def verify(doc, poses):
         parent = layer.get("parent")
         if parent is not None:
             assert parent in inds, f"layer {layer['nm']} has a missing parent"
-    assert len(doc["layers"]) == 11, f"expected 11 layers, got {len(doc['layers'])}"
+    assert len(doc["layers"]) == 12, f"expected 12 layers, got {len(doc['layers'])}"
 
     # No forbidden features: no expressions, images or text layers.
     raw = json.dumps(doc)
