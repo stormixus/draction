@@ -5,7 +5,7 @@
 //! iced types is what makes them testable.
 
 use crate::i18n::Locale;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
 
 /// `"5s ago"`, `"3m ago"`, `"2h ago"`, `"1d ago"` — `relativeTime`.
 ///
@@ -124,14 +124,22 @@ pub fn file_name(name: Option<&str>, path: Option<&str>) -> String {
 /// stable and still readable under both locales. `date_format` picks the
 /// date part's pattern — the three options the General pane offers; anything
 /// unrecognized falls back to `YYYY-MM-DD`.
+/// The time is shown in the computer's own time zone, as in the React app.
 pub fn format_time(iso: &str, date_format: &str) -> String {
+    format_time_in(iso, date_format, &Local)
+}
+
+fn format_time_in<Tz: TimeZone>(iso: &str, date_format: &str, zone: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let pattern = match date_format {
         "MM/DD/YYYY" => "%m/%d/%Y %H:%M:%S",
         "DD/MM/YYYY" => "%d/%m/%Y %H:%M:%S",
         _ => "%Y-%m-%d %H:%M:%S",
     };
     match parse(iso) {
-        Some(at) => at.format(pattern).to_string(),
+        Some(at) => at.with_timezone(zone).format(pattern).to_string(),
         None => iso.to_string(),
     }
 }
@@ -279,16 +287,25 @@ mod tests {
 
     #[test]
     fn format_time_is_stable_and_falls_back() {
-        assert_eq!(format_time(&at(0).to_rfc3339(), "YYYY-MM-DD"), "2023-11-14 22:13:20");
-        assert_eq!(format_time("raw", "YYYY-MM-DD"), "raw");
+        assert_eq!(format_time_in(&at(0).to_rfc3339(), "YYYY-MM-DD", &Utc), "2023-11-14 22:13:20");
+        assert_eq!(format_time_in("raw", "YYYY-MM-DD", &Utc), "raw");
     }
 
     #[test]
     fn format_time_follows_the_date_format_setting() {
         let iso = at(0).to_rfc3339();
-        assert_eq!(format_time(&iso, "MM/DD/YYYY"), "11/14/2023 22:13:20");
-        assert_eq!(format_time(&iso, "DD/MM/YYYY"), "14/11/2023 22:13:20");
+        assert_eq!(format_time_in(&iso, "MM/DD/YYYY", &Utc), "11/14/2023 22:13:20");
+        assert_eq!(format_time_in(&iso, "DD/MM/YYYY", &Utc), "14/11/2023 22:13:20");
         // An unrecognized pattern falls back to the default.
-        assert_eq!(format_time(&iso, "nonsense"), "2023-11-14 22:13:20");
+        assert_eq!(format_time_in(&iso, "nonsense", &Utc), "2023-11-14 22:13:20");
+    }
+
+    #[test]
+    fn format_time_converts_to_the_given_zone() {
+        let seoul = chrono::FixedOffset::east_opt(9 * 3600).expect("valid offset");
+        assert_eq!(
+            format_time_in(&at(0).to_rfc3339(), "YYYY-MM-DD", &seoul),
+            "2023-11-15 07:13:20"
+        );
     }
 }

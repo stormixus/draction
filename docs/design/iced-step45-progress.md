@@ -132,3 +132,8 @@ The original session was cut off by a server error before its final check and be
 - **d) Confirm dialogs.** The confirm buttons are "Clear"/"Erase" without the ellipsis (the Advanced-pane triggers keep "Clear…"/"Erase…"), both buttons right-aligned with Cancel first. Keyboard safety: iced 0.14 buttons are not `Focusable` (only text inputs are), so no key can reach them, and a new test pins that Enter maps to no shortcut; Escape closes.
 - **Verification.** `cargo build -p draction-native`, `cargo test --workspace` (320 passed, 0 failed; native 176, up 4) and `cargo clippy -p draction-native --all-targets` (no draction-native warnings; the domain/db/engine/api ones are pre-existing) all clean. `DRACTION_SNAPSHOT_ONLY=panes` with a temp `DRACTION_BASE_DIR`/`DRACTION_SNAPSHOT_DIR` wrote 15 PNGs, exit 0. Read tool: run-detail shows the primary retry and no stray line; the toast reads "파일 1개를 받은 파일함에 추가했습니다"; the confirm dialog shows 취소/삭제 right-aligned; the list shows 방금 전/5분 전/1시간 전/2시간 전 and the detail "2.0초".
 - **Open.** Nothing from this sub-step.
+
+## 6-5 — Local times and idle tick (2026-12-18)
+- Run detail times were shown in UTC; `format_time` now uses the computer's time zone (tested with a fixed +09:00 offset).
+- Idle overlay tick 50 ms -> 80 ms (12.5 fps). `DT_CLAMP` raised from 50 ms to 100 ms so idle breathing keeps real-time speed.
+- Release build, visible idle overlay, 60 s, temp `DRACTION_BASE_DIR`: 4.8% of one core, RSS 51 MB.

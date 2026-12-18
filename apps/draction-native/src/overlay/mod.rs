@@ -70,11 +70,11 @@ pub const SLEEP_AFTER: Duration = Duration::from_secs(300);
 pub const SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 /// The overlay animation tick intervals, per the CPU budget: 60 fps while an
-/// active state runs, 20 fps for idle breathing, 4 fps in sleep. The tick
+/// active state runs, 12.5 fps for idle breathing, 4 fps in sleep. The tick
 /// subscription is keyed by the interval, so a change restarts the stream at
 /// the new rate.
 pub const TICK_ACTIVE: Duration = Duration::from_millis(16);
-pub const TICK_IDLE: Duration = Duration::from_millis(50);
+pub const TICK_IDLE: Duration = Duration::from_millis(80);
 pub const TICK_SLEEP: Duration = Duration::from_millis(250);
 
 /// The ingest progress shown while Draky eats: the percent done. Only large
@@ -262,7 +262,7 @@ impl Overlay {
     }
 
     /// The animation tick interval: 60 fps while an active state runs (hover,
-    /// eating, success, fail, too big, wave, a drag snap), 20 fps for idle
+    /// eating, success, fail, too big, wave, a drag snap), 12.5 fps for idle
     /// breathing, 4 fps in sleep.
     pub fn tick_interval(&self) -> Duration {
         if self.snapping() {

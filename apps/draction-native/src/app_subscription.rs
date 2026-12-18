@@ -101,7 +101,7 @@ pub fn subscription(state: &App) -> iced::Subscription<Message> {
     }
 
     // The overlay window animates while it is open and motion is not reduced;
-    // the tick rate follows the animation state (60 fps active, 20 fps idle,
+    // the tick rate follows the animation state (60 fps active, 12.5 fps idle,
     // 4 fps sleep) and the sleep-timer check rides the same tick.
     let reduce_motion = state
         .settings
