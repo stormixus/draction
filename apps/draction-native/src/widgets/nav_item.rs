@@ -1,11 +1,20 @@
 //! Sidebar navigation rows — ported from `components/settings/NavItem.tsx`.
 
-use iced::widget::{Space, button, container, row, text};
-use iced::{Alignment, Border, Padding};
+use std::sync::LazyLock;
+
+use iced::widget::{button, container, image, row, text};
+use iced::{Alignment, Border, ContentFit, Padding};
 
 use crate::app::Message;
 use crate::theme::{Tokens, radii, spacing, type_scale};
 use crate::widgets::El;
+
+/// The Draky head (cropped from the idle frame) on the brand square. Built once:
+/// a fresh `image::Handle` gets a unique id, so rebuilding it per frame would
+/// re-decode the PNG every time the sidebar renders.
+static HEAD_BYTES: &[u8] = include_bytes!("../../assets/draky_head.png");
+static HEAD_HANDLE: LazyLock<iced::widget::image::Handle> =
+    LazyLock::new(|| iced::widget::image::Handle::from_bytes(HEAD_BYTES));
 
 /// Which pane the sidebar selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -157,11 +166,19 @@ pub fn nav_item<'a>(tokens: &'a Tokens, pane: Pane, active: Pane, locale: crate:
         .into()
 }
 
-/// The sidebar brand block: gradient mark plus name and version.
+/// The sidebar brand block: the Draky head on a teal rounded square, plus the
+/// name and version.
 pub fn brand<'a>(tokens: &'a Tokens, api_port: u16) -> El<'a> {
-    let mark = container(Space::new().width(28).height(28))
+    // The head sits centred in the square with a little breathing room.
+    let head = image(HEAD_HANDLE.clone())
+        .width(20)
+        .height(20)
+        .content_fit(ContentFit::Contain);
+    let mark = container(head)
         .width(28)
         .height(28)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| iced::widget::container::Style {
             background: Some(iced::Background::Color(
                 // radial-gradient(circle at 40% 40%, #2dd4bf, #0f766e)

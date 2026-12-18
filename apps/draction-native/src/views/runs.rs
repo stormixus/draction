@@ -226,7 +226,7 @@ fn run_row<'a>(tokens: &'a Tokens, state: RunsView<'a>, run: &RunDetail) -> El<'
                 text(name)
                     .size(type_scale::MD)
                     .color(tokens.palette.text),
-                pill::status_pill(tokens, status),
+                pill::status_pill(tokens, status, state.locale),
             ]
             .spacing(radii::SM)
             .align_y(Alignment::Center),

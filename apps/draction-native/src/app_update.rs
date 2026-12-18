@@ -28,6 +28,11 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::Bootstrapped(Ok(runtime)) => {
             // The Connections pane masks this token; rotation replaces it.
             state.token = Some(runtime.current_auth_token());
+            // Snapshot mode against a temp base dir seeds realistic runs so the
+            // Runs pane, the detail modal and the undo toast have content.
+            if crate::snapshot_seed::should_seed() {
+                crate::snapshot_seed::seed(&runtime);
+            }
             state.runtime = Some(runtime);
             let task = state.load_settings();
             iced::Task::batch([task, state.refresh()])
@@ -489,6 +494,7 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         Message::SnapshotShot(screenshot) => crate::snapshot::shot(state, &screenshot),
         Message::SnapshotSheetOpened => crate::snapshot::sheet_opened(),
         Message::SnapshotAnimOpened => crate::snapshot::anim_opened(),
+        Message::SnapshotGifEncoded(result) => crate::snapshot::gif_encoded(state, result),
         Message::DesktopIntegration => {
             // The tray needs the event loop running on the main thread, which
             // `update` is; a failure here (no system tray) is not fatal.

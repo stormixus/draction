@@ -117,13 +117,14 @@ pub fn toast_stack<'a>(tokens: &'a Tokens, toasts: &[Toast]) -> Option<El<'a>> {
         return None;
     }
 
+    // The viewport is `fixed bottom-3 left-1/2 -translate-x-1/2`, so the stack
+    // is centred horizontally; the transparent spacer anchors it at the bottom.
     let mut stack = column![].spacing(spacing::SM).width(iced::Fill);
+    stack = stack.align_x(iced::alignment::Horizontal::Center);
     for toast in toasts {
         stack = stack.push(toast_card(tokens, toast));
     }
 
-    // The viewport is `fixed bottom-3 left-1/2 -translate-x-1/2`; the transparent
-    // spacer keeps the stack anchored at the bottom without painting over content.
     Some(
         column![Space::new().height(iced::Fill), stack]
             .width(iced::Fill)

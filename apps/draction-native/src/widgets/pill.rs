@@ -5,6 +5,7 @@
 use iced::widget::{container, row, text};
 use iced::{Background, Border, Padding};
 
+use crate::i18n::{Locale, tr};
 use crate::theme::{Tokens, radii, type_scale};
 use crate::widgets::El;
 
@@ -80,7 +81,7 @@ impl RunStatus {
 ///
 /// Tinted variants get a 10% background and a 30% border; `queued` uses the
 /// flat `bg-surface-2 text-text-subtle` treatment.
-pub fn status_pill<'a>(tokens: &'a Tokens, status: RunStatus) -> El<'a> {
+pub fn status_pill<'a>(tokens: &'a Tokens, status: RunStatus, locale: Locale) -> El<'a> {
     let text_color = status.pill_text(tokens);
     let (background, border) = match status {
         RunStatus::Queued => (
@@ -102,7 +103,7 @@ pub fn status_pill<'a>(tokens: &'a Tokens, status: RunStatus) -> El<'a> {
     };
 
     container(
-        text(status.label())
+        text(tr(locale, status.label()))
             .size(type_scale::SM)
             .color(text_color),
     )
@@ -220,10 +221,10 @@ pub fn kind_chip<'a>(tokens: &'a Tokens, kind: String) -> El<'a> {
 }
 
 /// A dot followed by a status pill, used in the run detail header.
-pub fn status_marker<'a>(tokens: &'a Tokens, status: RunStatus) -> El<'a> {
+pub fn status_marker<'a>(tokens: &'a Tokens, status: RunStatus, locale: Locale) -> El<'a> {
     row![
         crate::widgets::status_dot::status_dot(tokens, status),
-        status_pill(tokens, status),
+        status_pill(tokens, status, locale),
     ]
     .spacing(radii::SM)
     .align_y(iced::Alignment::Center)

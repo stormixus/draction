@@ -507,6 +507,9 @@ pub enum Message {
     SnapshotSheetOpened,
     /// Snapshot mode: the GIF window finished opening.
     SnapshotAnimOpened,
+    /// Snapshot mode: a GIF finished encoding off the UI thread; advance to the
+    /// next state (or exit once the last one is written).
+    SnapshotGifEncoded(Result<(), String>),
     /// Install the tray icon and the macOS app menu; the boot task sends this
     /// once the event loop is running, which the tray needs on the main thread.
     DesktopIntegration,

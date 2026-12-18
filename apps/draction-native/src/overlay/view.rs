@@ -17,10 +17,11 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
+use iced::widget::canvas::path::arc::Elliptical;
 use iced::widget::canvas::path::Arc;
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{Space, Stack, button, canvas, column, container, image, mouse_area, text};
-use iced::{Color, ContentFit, Fill, Padding, Radians};
+use iced::{Color, ContentFit, Fill, Padding, Radians, Vector};
 
 use crate::app::{App, Message, draky_scale};
 use crate::overlay::anim::{self, Pose};
@@ -325,10 +326,13 @@ pub fn anim_cell(
     Stack::with_children(layers).into()
 }
 
-/// The state glow: concentric filled circles approximating a soft radial
-/// behind the feet. iced 0.14 has no radial gradient fill, so the falloff is
-/// built from [`GLOW_RINGS`] stacked circles whose alphas accumulate to
-/// `GLOW_MAX_ALPHA * intensity * (1 - (r/R)^2)`.
+/// The state glow: a flattened radial ellipse behind the feet. iced 0.14 has
+/// no radial gradient fill and no `Path::ellipse`, so the falloff is built from
+/// [`GLOW_RINGS`] stacked ellipses (via the canvas builder) whose alphas
+/// accumulate to `GLOW_MAX_ALPHA * intensity * (1 - t^2)`, where `t` is the
+/// normalised elliptical radius. The ellipse is sized to stay strictly inside
+/// the window on every side, so the glow fades to nothing before the edges and
+/// never ends in a hard line at the bottom.
 struct Glow {
     /// The engine's glow channel, 0..1.
     intensity: f32,
@@ -338,8 +342,16 @@ struct Glow {
 
 /// The glow's peak alpha at full intensity, per the spec (0.35 max).
 const GLOW_MAX_ALPHA: f32 = 0.35;
-/// The number of stacked circles the radial falloff is built from.
+/// The number of stacked ellipses the radial falloff is built from.
 const GLOW_RINGS: usize = 12;
+/// The glow ellipse's horizontal radius, as a fraction of the window width.
+const GLOW_RX: f32 = 0.42;
+/// The glow ellipse's vertical radius, as a fraction of the window height.
+/// Flattened (much smaller than [`GLOW_RX`]) so it reads as a ground glow.
+const GLOW_RY: f32 = 0.18;
+/// The glow ellipse's centre height, as a fraction of the window height. Chosen
+/// so `centre + GLOW_RY < 1`: the bottom of the ellipse stays inside the window.
+const GLOW_CY: f32 = 0.78;
 
 impl iced::widget::canvas::Program<Message> for Glow {
     type State = ();
@@ -353,17 +365,18 @@ impl iced::widget::canvas::Program<Message> for Glow {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry<iced::Renderer>> {
         let mut frame = Frame::new(renderer, bounds.size());
+        let width = bounds.size().width;
+        let height = bounds.size().height;
         // Behind the feet: the sprite is bottom-anchored, so the feet sit near
-        // the window's bottom edge.
-        let center = iced::Point::new(
-            bounds.size().width / 2.0,
-            bounds.size().height * 0.88,
-        );
-        let radius = bounds.size().width * 0.40;
+        // the window's bottom edge. The ellipse is flattened and lifted so its
+        // whole extent (centre +/- radius) stays inside the window.
+        let center = iced::Point::new(width / 2.0, height * GLOW_CY);
+        let rx = width * GLOW_RX;
+        let ry = height * GLOW_RY;
         let max_alpha = GLOW_MAX_ALPHA * self.intensity.clamp(0.0, 1.0);
 
-        // Largest circle first; each fill adds its share of the falloff so the
-        // accumulated alpha at radius r is `max_alpha * (1 - (r/R)^2)`.
+        // Largest ellipse first; each fill adds its share of the falloff so the
+        // accumulated alpha at normalised radius t is `max_alpha * (1 - t^2)`.
         for ring in (0..GLOW_RINGS).rev() {
             let inner = (ring + 1) as f32 / GLOW_RINGS as f32;
             let outer = (ring + 2) as f32 / GLOW_RINGS as f32;
@@ -371,10 +384,16 @@ impl iced::widget::canvas::Program<Message> for Glow {
             if delta <= 0.0 {
                 continue;
             }
-            frame.fill(
-                &Path::circle(center, radius * inner),
-                self.color.scale_alpha(delta),
-            );
+            let path = Path::new(|builder| {
+                builder.ellipse(Elliptical {
+                    center,
+                    radii: Vector::new(rx * inner, ry * inner),
+                    rotation: Radians(0.0),
+                    start_angle: Radians(0.0),
+                    end_angle: Radians(2.0 * PI),
+                });
+            });
+            frame.fill(&path, self.color.scale_alpha(delta));
         }
 
         vec![frame.into_geometry()]

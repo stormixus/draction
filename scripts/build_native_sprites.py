@@ -11,6 +11,8 @@ Per cell, in the order the step 4 spec lists them:
   1. drop alpha components smaller than 60 px that are not part of the largest
      component (the speckle noise; larger props such as the crumbs, files,
      whale, burp bubble and smoke survive),
+  1b. drop small (<3% of the cell) fragments of a neighbouring cell's prop that
+     bleed across the left/right cell border and are not the character,
   2. erode magenta fringe pixels (high R and B, low G) within 6 px of a
      transparent pixel, repeating until stable so blob cores erode away too,
   3. remove the white fringe: in a 4 px band along the outer edge of the
@@ -45,6 +47,10 @@ MIN_COMPONENT = 60
 FRINGE_RADIUS = 6
 WHITE_BAND = 4
 WHITE_PROP_MAX = 3000
+# A fragment of a neighbouring cell's prop that bleeds across the left/right
+# cell border is dropped when it is smaller than this (3% of the cell). Props
+# that really reach the border (the burp bubble and the smoke) are larger.
+BORDER_FRAGMENT_MAX = int(0.03 * CELL * CELL)
 GREY = 128
 DARK = (17, 24, 39)
 EDGE_LIMIT = 8
@@ -122,6 +128,37 @@ def touches_border(piece: np.ndarray) -> bool:
         or piece[:, 0].any()
         or piece[:, -1].any()
     )
+
+
+def touches_left_right(piece: np.ndarray) -> bool:
+    """Whether a mask reaches the left or right edge of the cell."""
+    return bool(piece[:, 0].any() or piece[:, -1].any())
+
+
+def drop_border_fragments(cell: np.ndarray) -> np.ndarray:
+    """Rule 4: drop small fragments of a neighbouring cell's prop.
+
+    The source sheet's props (the burp smoke, the bubble) bleed across the cell
+    border, leaving a sliver in the next cell (e.g. the smoke leftover at the
+    left edge of the success cell). A component is dropped when it touches the
+    left or right border, is not the character (the largest component), and is
+    smaller than 3% of the cell. Props that really reach the border are larger
+    than the threshold, so they survive; no cell needs an exemption.
+    """
+    mask = cell[..., 3] > 0
+    components = label_components(mask)
+    if not components:
+        return cell
+    components.sort(key=len, reverse=True)
+    for pixels in components[1:]:
+        if len(pixels) >= BORDER_FRAGMENT_MAX:
+            continue
+        piece = component_mask(mask, [pixels])
+        if not touches_left_right(piece):
+            continue
+        for point in pixels:
+            cell[unflatten(point, CELL + 2)] = 0
+    return cell
 
 
 def remove_white_fringe(cell: np.ndarray) -> np.ndarray:
@@ -219,6 +256,7 @@ def remove_magenta_fringe(cell: np.ndarray) -> np.ndarray:
 
 def clean_cell(cell: np.ndarray) -> np.ndarray:
     cell = drop_small_components(cell.copy())
+    cell = drop_border_fragments(cell)
     cell = remove_magenta_fringe(cell)
     return remove_white_fringe(cell)
 
@@ -239,6 +277,21 @@ def align_baseline(cell: np.ndarray, shift: int) -> np.ndarray:
 
 def frame_path(row: int, col: int) -> Path:
     return OUT_DIR / f"r{row}_c{col}.png"
+
+
+# The sidebar brand mark is the Draky head cropped from cell [0,0] (the idle
+# frame). The box is a fixed square around the face (eye, snout, horns) of the
+# built, baseline-aligned frame.
+HEAD_OUT = ROOT / "apps/draction-native/assets/draky_head.png"
+HEAD_BOX = (150, 47, 411, 308)
+
+
+def build_head() -> None:
+    """Crop the Draky head from the idle frame for the sidebar brand mark."""
+    frame = np.asarray(Image.open(frame_path(0, 0)).convert("RGBA"))
+    x0, y0, x1, y1 = HEAD_BOX
+    Image.fromarray(frame[y0:y1, x0:x1]).save(HEAD_OUT, optimize=True)
+    print(f"wrote head crop to {HEAD_OUT}")
 
 
 def build() -> None:
@@ -328,6 +381,17 @@ def verify() -> int:
                 worst_edge = max(worst_edge, white_edge)
                 if white_edge > EDGE_LIMIT:
                     failures.append(f"{label}: {white_edge} near-white edge pixels on dark")
+            # Rule 4 check: no small (<3%) disconnected left/right-border
+            # fragment may remain (the neighbouring-prop bleed).
+            comps = label_components(alpha > 0)
+            comps.sort(key=len, reverse=True)
+            for comp in comps[1:]:
+                if len(comp) >= BORDER_FRAGMENT_MAX:
+                    continue
+                if touches_left_right(component_mask(alpha > 0, [comp])):
+                    failures.append(
+                        f"{label}: {len(comp)} px border fragment remains"
+                    )
             baselines.append(baseline_of(pixels))
     spread = max(baselines) - min(baselines)
     print(f"baseline spread across 64 frames: {spread} px (limit 1)")
@@ -343,5 +407,6 @@ def verify() -> int:
 
 if __name__ == "__main__":
     build()
+    build_head()
     contact_sheet()
     raise SystemExit(1 if verify() else 0)

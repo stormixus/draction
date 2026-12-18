@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 282] = [
+const KO: [(&str, &str); 288] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -474,6 +474,14 @@ const KO: [(&str, &str); 282] = [
         "Launch at login could not be changed",
         "로그인 시 실행을 변경할 수 없습니다.",
     ),
+    // Run status labels (step 6): the React app renders `run.status` verbatim,
+    // but the iced port translates the pill so a Korean locale reads naturally.
+    ("completed", "완료"),
+    ("failed", "실패"),
+    ("running", "실행 중"),
+    ("queued", "대기 중"),
+    ("cancelled", "취소됨"),
+    ("unknown", "알 수 없음"),
 ];
 
 /// Translate `key` for `locale`, falling back to the key itself.
@@ -735,9 +743,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 57 iced-only additions.
+        // 225 entries in index.ts, plus the 63 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 57);
+        assert_eq!(KO.len(), TS_TABLE.len() + 63);
     }
 
     #[test]

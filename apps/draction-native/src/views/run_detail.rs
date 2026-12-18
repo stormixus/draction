@@ -1,7 +1,7 @@
 //! The run detail modal — ported from `RunDetail` in `RunsPanel.tsx`.
 
 use draction_app_core::RunDetail;
-use iced::widget::{Space, column, grid, row, text};
+use iced::widget::{Space, column, row, text};
 use iced::{Alignment, Fill};
 
 use crate::app::Message;
@@ -47,27 +47,34 @@ pub fn view<'a>(
     // A failed run's detail names the failure before offering the retry.
     let description = (status == RunStatus::Failed).then(|| tr(locale, "Run failed"));
     let mut dialog = dialog::Dialog::new(tokens, tr(locale, "Run Detail"))
-        .header_slot(pill::status_marker(tokens, status));
+        .header_slot(pill::status_marker(tokens, status, locale));
     if let Some(description) = description {
         dialog = dialog.description(description);
     }
 
-    // Four ID cards in a 2x2 grid.
-    let ids = grid::Grid::new()
-        .push(id_card(tokens, tr(locale, "Run ID"), run.summary.id.clone()))
-        .push(id_card(
-            tokens,
-            tr(locale, "Event ID"),
-            run.summary.event_id.clone(),
-        ))
-        .push(id_card(tokens, tr(locale, "Rule ID"), run.summary.rule_id.clone()))
-        .push(id_card(
-            tokens,
-            tr(locale, "Workflow ID"),
-            run.summary.workflow_id.clone(),
-        ))
-        .columns(2)
-        .spacing(spacing::SM);
+    // Four ID cards in two rows of two. Explicit rows (not `grid::Grid`) keep
+    // each card at its content height; the grid stretched the cells to fill.
+    let ids = column![
+        row![
+            id_card(tokens, tr(locale, "Run ID"), run.summary.id.clone()),
+            id_card(
+                tokens,
+                tr(locale, "Event ID"),
+                run.summary.event_id.clone()
+            ),
+        ]
+        .spacing(spacing::SM),
+        row![
+            id_card(tokens, tr(locale, "Rule ID"), run.summary.rule_id.clone()),
+            id_card(
+                tokens,
+                tr(locale, "Workflow ID"),
+                run.summary.workflow_id.clone()
+            ),
+        ]
+        .spacing(spacing::SM),
+    ]
+    .spacing(spacing::SM);
     dialog = dialog.push(ids.into());
 
     // Started / Finished / Duration. Finished only appears once the run ended.
@@ -95,10 +102,8 @@ pub fn view<'a>(
         ),
     ));
 
-    let times = grid::Grid::new()
-        .extend(times)
-        .columns(2)
-        .spacing(spacing::SM);
+    // Started / Finished / Duration in one row, at content height.
+    let times = iced::widget::Row::with_children(times).spacing(spacing::SM);
     dialog = dialog.push(times.into());
 
     // File path, when the event recorded one.

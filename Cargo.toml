@@ -29,3 +29,20 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 futures = "0.3"
+
+# Snapshot mode encodes GIFs and PNGs; in a debug build the image codecs run
+# far too slowly (a full snapshot run took over six minutes). These four
+# packages are pure compute with no unsafe UI coupling, so they are compiled
+# with the release optimisation level even in `dev`, which brings a full run
+# well under the 90 s target.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.gif]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.color_quant]
+opt-level = 3

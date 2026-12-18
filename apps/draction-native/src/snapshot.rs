@@ -8,11 +8,12 @@
 //! are never touched, so a snapshot run cannot change the user's preferences.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iced::window::Screenshot;
 
-use crate::app::{App, Message};
+use crate::app::{App, ConfirmAction, Message, ToastAction, ToastTone};
 use crate::overlay::poses;
 use crate::overlay::view;
 use crate::widgets::nav_item::Pane;
@@ -28,7 +29,22 @@ pub const RENDER_SETTLE: Duration = Duration::from_millis(500);
 /// the redraw tick — for every frame to land before the screenshot.
 pub const POSES_SETTLE: Duration = Duration::from_millis(2500);
 
-/// One screenshot: the pane to show and the theme/locale to force.
+/// What a shot stages beyond the pane/theme/locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    /// Just the pane.
+    Plain,
+    /// Open the run detail modal for this run id.
+    RunDetail(&'static str),
+    /// Show the undo toast.
+    UndoToast,
+    /// Show the erase confirmation dialog.
+    ConfirmErase,
+}
+
+/// One screenshot: the pane to show, the theme/locale to force, the file-name
+/// slug and the scene to stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shot {
     /// The pane to render.
     pub pane: Pane,
@@ -36,23 +52,55 @@ pub struct Shot {
     pub theme: &'static str,
     /// The forced `settings.language`: `"ko"` or `"en"`.
     pub lang: &'static str,
+    /// The file-name slug: `<slug>-<theme>-<lang>.png`.
+    pub slug: &'static str,
+    /// The extra state the shot stages.
+    pub scene: Scene,
 }
 
 /// The full shot list: every settings pane in dark+ko, plus runs, rules and
 /// general in light+en.
 pub const SHOTS: [Shot; 11] = [
-    Shot { pane: Pane::General, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Inbox, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::RulesBehavior, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Draky, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Connections, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Safety, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Advanced, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::About, theme: "dark", lang: "ko" },
-    Shot { pane: Pane::Runs, theme: "light", lang: "en" },
-    Shot { pane: Pane::Rules, theme: "light", lang: "en" },
-    Shot { pane: Pane::General, theme: "light", lang: "en" },
+    Shot { pane: Pane::General, theme: "dark", lang: "ko", slug: "general", scene: Scene::Plain },
+    Shot { pane: Pane::Inbox, theme: "dark", lang: "ko", slug: "inbox", scene: Scene::Plain },
+    Shot { pane: Pane::RulesBehavior, theme: "dark", lang: "ko", slug: "rules_behavior", scene: Scene::Plain },
+    Shot { pane: Pane::Draky, theme: "dark", lang: "ko", slug: "draky", scene: Scene::Plain },
+    Shot { pane: Pane::Connections, theme: "dark", lang: "ko", slug: "connections", scene: Scene::Plain },
+    Shot { pane: Pane::Safety, theme: "dark", lang: "ko", slug: "safety", scene: Scene::Plain },
+    Shot { pane: Pane::Advanced, theme: "dark", lang: "ko", slug: "advanced", scene: Scene::Plain },
+    Shot { pane: Pane::About, theme: "dark", lang: "ko", slug: "about", scene: Scene::Plain },
+    Shot { pane: Pane::Runs, theme: "light", lang: "en", slug: "runs", scene: Scene::Plain },
+    Shot { pane: Pane::Rules, theme: "light", lang: "en", slug: "rules", scene: Scene::Plain },
+    Shot { pane: Pane::General, theme: "light", lang: "en", slug: "general", scene: Scene::Plain },
 ];
+
+/// The extra shots, run only when the database was seeded (both
+/// `DRACTION_SNAPSHOT_DIR` and `DRACTION_BASE_DIR` set): the runs list with the
+/// seeded data, the failed run's detail, the undo toast and the erase dialog.
+pub const EXTRA_SHOTS: [Shot; 4] = [
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "runs", scene: Scene::Plain },
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "run-detail", scene: Scene::RunDetail(crate::snapshot_seed::FAILED_RUN_ID) },
+    Shot { pane: Pane::Runs, theme: "dark", lang: "ko", slug: "toast-undo", scene: Scene::UndoToast },
+    Shot { pane: Pane::Advanced, theme: "dark", lang: "ko", slug: "confirm-erase", scene: Scene::ConfirmErase },
+];
+
+/// Which part of the snapshot run to perform (`DRACTION_SNAPSHOT_ONLY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Only {
+    /// The pane shots only.
+    Panes,
+    /// The contact sheet, the overlay window and the GIFs.
+    Overlay,
+}
+
+/// The `DRACTION_SNAPSHOT_ONLY` value, if it names a known part.
+pub fn only_from_env() -> Option<Only> {
+    match std::env::var("DRACTION_SNAPSHOT_ONLY").ok().as_deref() {
+        Some("panes") => Some(Only::Panes),
+        Some("overlay") => Some(Only::Overlay),
+        _ => None,
+    }
+}
 
 /// The contact sheet's file name.
 pub const POSES_FILE: &str = "overlay-poses.png";
@@ -91,6 +139,10 @@ pub enum Stage {
 pub struct Run {
     /// Where the PNGs go.
     pub dir: PathBuf,
+    /// The part of the run to perform (`DRACTION_SNAPSHOT_ONLY`).
+    pub only: Option<Only>,
+    /// The shots this run performs (base list plus the seeded extras).
+    pub shots: Vec<Shot>,
     /// The current stage.
     pub stage: Stage,
     /// The contact-sheet window, once opened.
@@ -114,25 +166,9 @@ pub fn dir_from_env() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The file name `<pane>-<theme>-<lang>.png`.
+/// The file name `<slug>-<theme>-<lang>.png`.
 pub fn file_name(shot: &Shot) -> String {
-    format!("{}-{}-{}.png", pane_slug(shot.pane), shot.theme, shot.lang)
-}
-
-/// The pane slug used in file names.
-fn pane_slug(pane: Pane) -> &'static str {
-    match pane {
-        Pane::Runs => "runs",
-        Pane::Rules => "rules",
-        Pane::General => "general",
-        Pane::Inbox => "inbox",
-        Pane::RulesBehavior => "rules_behavior",
-        Pane::Draky => "draky",
-        Pane::Connections => "connections",
-        Pane::Safety => "safety",
-        Pane::Advanced => "advanced",
-        Pane::About => "about",
-    }
+    format!("{}-{}-{}.png", shot.slug, shot.theme, shot.lang)
 }
 
 /// Which stage a capture belongs to, copied out of the run so the borrow of
@@ -150,9 +186,23 @@ enum Captured {
 
 /// Snapshot mode: start the capture sequence with the first shot.
 pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
+    let only = only_from_env();
+    let mut shots: Vec<Shot> = SHOTS.to_vec();
+    if crate::snapshot_seed::should_seed() {
+        shots.extend_from_slice(&EXTRA_SHOTS);
+    }
+    // `overlay` skips the pane shots and begins at the contact sheet.
+    let stage = if only == Some(Only::Overlay) {
+        Stage::Sheet
+    } else {
+        Stage::Panes { index: 0 }
+    };
+    let first = (only != Some(Only::Overlay)).then(|| shots[0]);
     state.snapshot = Some(Run {
         dir,
-        stage: Stage::Panes { index: 0 },
+        only,
+        shots,
+        stage,
         sheet_window: None,
         anim_window: None,
         anim_pose: None,
@@ -160,7 +210,9 @@ pub fn start(state: &mut App, dir: PathBuf) -> iced::Task<Message> {
         anim_frame: 0,
         anim_frames: Vec::new(),
     });
-    apply(state, &SHOTS[0]);
+    if let Some(shot) = first {
+        apply(state, &shot);
+    }
     settle()
 }
 
@@ -190,18 +242,33 @@ pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
 
     match captured {
         Captured::Pane(index) => {
-            let name = file_name(&SHOTS[index]);
+            // Read the shot list and the run's `only` once, then release the
+            // borrow so the state can be mutated below.
+            let (name, only, next_shot) = {
+                let Some(run) = state.snapshot.as_ref() else {
+                    return iced::Task::none();
+                };
+                (
+                    file_name(&run.shots[index]),
+                    run.only,
+                    run.shots.get(index + 1).copied(),
+                )
+            };
             save_shot(&dir, screenshot, &name);
 
-            let next = index + 1;
-            if next < SHOTS.len() {
+            if let Some(shot) = next_shot {
                 if let Some(run) = state.snapshot.as_mut() {
-                    run.stage = Stage::Panes { index: next };
+                    run.stage = Stage::Panes { index: index + 1 };
                 }
-                apply(state, &SHOTS[next]);
+                apply(state, &shot);
                 return settle();
             }
-            // Every pane is saved: render the contact sheet next.
+            // The last shot is saved. `panes` stops here; otherwise the
+            // contact sheet comes next.
+            if only == Some(Only::Panes) {
+                tracing::info!("snapshot mode complete (panes only)");
+                std::process::exit(0);
+            }
             if let Some(run) = state.snapshot.as_mut() {
                 run.stage = Stage::Sheet;
             }
@@ -241,22 +308,12 @@ pub fn shot(state: &mut App, screenshot: &Screenshot) -> iced::Task<Message> {
                 run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], t));
                 return settle_with(ANIM_SETTLE);
             }
-            // The state's frames are complete: encode its GIF.
+            // The state's frames are complete: encode its GIF off the UI
+            // thread; `gif_encoded` advances the state once it lands.
             let name = format!("overlay-anim-{}.gif", poses::label(poses::STATES[run.anim_state]));
             let frames = std::mem::take(&mut run.anim_frames);
-            if let Err(error) = encode_gif(&run.dir, &name, &frames) {
-                tracing::error!(%error, %name, "snapshot gif encode failed");
-                std::process::exit(1);
-            }
-            tracing::info!(%name, "snapshot saved");
-            run.anim_state += 1;
-            run.anim_frame = 0;
-            if run.anim_state >= poses::STATES.len() {
-                tracing::info!("snapshot mode complete");
-                std::process::exit(0);
-            }
-            run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], 0.0));
-            settle_with(ANIM_SETTLE)
+            let dir = run.dir.clone();
+            encode_gif_task(dir, name, frames)
         }
     }
 }
@@ -386,6 +443,42 @@ fn resize_frame(screenshot: &Screenshot) -> Vec<u8> {
     resized.into_raw()
 }
 
+/// Encode a GIF on a blocking thread so the UI thread stays free, delivering
+/// the result as [`Message::SnapshotGifEncoded`].
+fn encode_gif_task(dir: PathBuf, name: String, frames: Vec<u8>) -> iced::Task<Message> {
+    iced::Task::perform(
+        async move {
+            let result =
+                tokio::task::spawn_blocking(move || encode_gif(&dir, &name, &frames)).await;
+            match result {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            }
+        },
+        Message::SnapshotGifEncoded,
+    )
+}
+
+/// Snapshot mode: a GIF finished encoding. Advance to the next state, or exit
+/// once the last one is written.
+pub fn gif_encoded(state: &mut App, result: Result<(), String>) -> iced::Task<Message> {
+    let Some(run) = state.snapshot.as_mut() else {
+        return iced::Task::none();
+    };
+    if let Err(error) = result {
+        tracing::error!(%error, "snapshot gif encode failed");
+        std::process::exit(1);
+    }
+    run.anim_state += 1;
+    run.anim_frame = 0;
+    if run.anim_state >= poses::STATES.len() {
+        tracing::info!("snapshot mode complete");
+        std::process::exit(0);
+    }
+    run.anim_pose = Some(poses::pose_at(poses::STATES[run.anim_state], 0.0));
+    settle_with(ANIM_SETTLE)
+}
+
 /// Encode the collected RGBA frames as a looping GIF at [`ANIM_FPS`].
 fn encode_gif(dir: &Path, name: &str, frames: &[u8]) -> Result<(), String> {
     use image::codecs::gif::{GifEncoder, Repeat};
@@ -409,7 +502,9 @@ fn encode_gif(dir: &Path, name: &str, frames: &[u8]) -> Result<(), String> {
 }
 
 /// Apply a shot's pane, theme and locale to the app — in memory only, so no
-/// settings save is triggered and the disk keeps the user's preferences.
+/// settings save is triggered and the disk keeps the user's preferences — then
+/// stage the shot's scene. The staged state (open run, confirm dialog, toasts)
+/// is reset first so one shot's modal never leaks into the next.
 pub fn apply(app: &mut App, shot: &Shot) {
     app.pane = shot.pane;
     if let Some(settings) = app.settings.as_mut() {
@@ -417,6 +512,34 @@ pub fn apply(app: &mut App, shot: &Shot) {
         settings.language = shot.lang.to_string();
     }
     app.refresh_tokens();
+
+    app.selected_run = None;
+    app.confirm = None;
+    app.toasts.clear();
+    match shot.scene {
+        Scene::Plain => {}
+        Scene::RunDetail(id) => app.selected_run = Some(id.to_string()),
+        Scene::UndoToast => {
+            // The undo toast the ingest success shows: a count plus the Undo
+            // action. The event id is only needed for the action to work.
+            app.undo_event_id = Some("evt_seed_0".to_string());
+            let action = ToastAction {
+                label: crate::i18n::tr(app.locale(), "Undo"),
+                message: Arc::new(Message::Undo),
+            };
+            app.push_toast(
+                format!(
+                    "1 {}",
+                    crate::i18n::tr(app.locale(), "Files added to Inbox")
+                ),
+                None,
+                ToastTone::Success,
+                Duration::from_secs(30),
+                Some(action),
+            );
+        }
+        Scene::ConfirmErase => app.confirm = Some(ConfirmAction::EraseRuntime),
+    }
 }
 
 /// Encode `screenshot` as a PNG and write it to `dir/name`.
@@ -470,13 +593,31 @@ mod tests {
     }
 
     #[test]
-    fn file_names_follow_the_pane_theme_lang_pattern() {
+    fn file_names_follow_the_slug_theme_lang_pattern() {
         let shot = Shot {
             pane: Pane::RulesBehavior,
             theme: "dark",
             lang: "ko",
+            slug: "rules_behavior",
+            scene: Scene::Plain,
         };
         assert_eq!(file_name(&shot), "rules_behavior-dark-ko.png");
+    }
+
+    /// The seeded extras cover the four views the task names, each with a
+    /// distinct file name.
+    #[test]
+    fn the_extra_shots_have_distinct_file_names() {
+        let names: Vec<String> = EXTRA_SHOTS.iter().map(file_name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "runs-dark-ko.png",
+                "run-detail-dark-ko.png",
+                "toast-undo-dark-ko.png",
+                "confirm-erase-dark-ko.png"
+            ]
+        );
     }
 
     /// A saved PNG decodes back to the exact pixels it was built from, at the

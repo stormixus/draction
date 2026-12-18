@@ -17,6 +17,7 @@ mod overlay;
 mod platform;
 mod shell;
 mod snapshot;
+mod snapshot_seed;
 mod snapshot_sheet;
 mod theme;
 mod tray;

@@ -22,27 +22,42 @@ pub enum Variant {
 }
 
 impl Variant {
-    /// Resolve the colors for this variant and its press state.
-    fn colors(self, tokens: &Tokens, pressed: bool) -> (Option<Background>, Color) {
+    /// Resolve the colors for this variant and whether it is disabled.
+    ///
+    /// Returns `(background, border_color, border_width, text_color)`. The
+    /// secondary (Ghost) button is a raised `surface_2` chip with a
+    /// `border_strong` outline and full-strength text, so it reads as enabled
+    /// on the near-black dark background; a disabled Ghost drops to the muted
+    /// treatment so the two stay clearly different.
+    fn styles(self, tokens: &Tokens, disabled: bool) -> (Color, Color, f32, Color) {
         match self {
             Self::Primary => (
-                Some(Background::Color(tokens.accent)),
+                tokens.accent,
+                tokens.accent,
+                0.0,
                 tokens.accent_fg,
             ),
-            Self::Ghost => (
-                Some(Background::Color(if pressed {
-                    tokens.palette.surface_2
+            Self::Ghost => {
+                if disabled {
+                    (
+                        tokens.palette.bg,
+                        tokens.palette.border,
+                        1.0,
+                        tokens.palette.text_subtle,
+                    )
                 } else {
-                    tokens.palette.bg
-                })),
-                tokens.palette.text_subtle,
-            ),
+                    (
+                        tokens.palette.surface_2,
+                        tokens.palette.border_strong,
+                        1.0,
+                        tokens.palette.text,
+                    )
+                }
+            }
             Self::Danger => (
-                Some(Background::Color(if pressed {
-                    tokens.palette.tint(tokens.palette.danger, 0.16)
-                } else {
-                    tokens.palette.tint(tokens.palette.danger, 0.08)
-                })),
+                tokens.palette.tint(tokens.palette.danger, if disabled { 0.04 } else { 0.08 }),
+                tokens.palette.danger,
+                0.0,
                 tokens.palette.danger,
             ),
         }
@@ -59,9 +74,9 @@ pub fn button_widget<'a>(
     variant: Variant,
     on_press: Option<Message>,
 ) -> El<'a> {
-    let (background, text_color) = variant.colors(tokens, false);
-
-    let content = text(label).size(type_scale::SM).color(text_color);
+    // The label carries no explicit color: the button style's `text_color`
+    // drives it so the enabled/disabled treatments differ.
+    let content = text(label).size(type_scale::SM);
 
     // `on_press_maybe` leaves the button disabled while `on_press` is `None`,
     // which is how the retry button stays inert mid-request.
@@ -72,14 +87,20 @@ pub fn button_widget<'a>(
             bottom: radii::SM,
             left: spacing::MD,
         })
-        .style(move |_, _| iced::widget::button::Style {
-            background,
-            text_color,
-            border: Border {
-                radius: radii::SM.into(),
-                ..Border::default()
-            },
-            ..iced::widget::button::Style::default()
+        .style(move |_, status| {
+            let disabled = matches!(status, iced::widget::button::Status::Disabled);
+            let (background, border_color, border_width, text_color) =
+                variant.styles(tokens, disabled);
+            iced::widget::button::Style {
+                background: Some(Background::Color(background)),
+                text_color,
+                border: Border {
+                    color: border_color,
+                    width: border_width,
+                    radius: radii::SM.into(),
+                },
+                ..iced::widget::button::Style::default()
+            }
         })
         .on_press_maybe(on_press);
 
