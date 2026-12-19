@@ -214,9 +214,10 @@ fn overlay_settle(state: &mut App) -> iced::Task<Message> {
         .settings
         .as_ref()
         .is_some_and(|s| s.draky_snap_to_corner);
-    if snap_enabled
-        && let Some(monitor) = state.overlay.borrow().monitor_size()
-    {
+    // Read the size first: a borrow in the `if let` would live through the whole
+    // block and make the `borrow_mut` below panic.
+    let monitor = state.overlay.borrow().monitor_size();
+    if snap_enabled && let Some(monitor) = monitor {
         let target = position::nearest_corner(pos, window_size, monitor);
         state.overlay.borrow_mut().start_snap(target);
         return iced::Task::none();
@@ -309,5 +310,32 @@ fn persist_overlay_position(state: &mut App) {
     ui_state.overlay_position = Some(pos);
     if let Err(error) = position::save(&runtime.base_dir, &ui_state) {
         tracing::warn!(%error, "overlay position save failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dropping Draky with "snap to corner" on (the default) must start the
+    /// snap. It used to panic with "RefCell already borrowed" and abort the app.
+    #[test]
+    fn settling_a_drag_starts_the_corner_snap() {
+        let mut state = App {
+            settings: Some(Default::default()),
+            ..App::default()
+        };
+        assert!(state.settings.as_ref().is_some_and(|s| s.draky_snap_to_corner));
+        {
+            let mut overlay = state.overlay.borrow_mut();
+            overlay.set_monitor_size(Some([1920.0, 1080.0]));
+            overlay.begin_drag();
+            overlay.record_move([300.0, 200.0]);
+        }
+        std::thread::sleep(crate::overlay::SETTLE_DELAY + std::time::Duration::from_millis(20));
+
+        let _ = overlay_settle(&mut state);
+
+        assert!(state.overlay.borrow().snapping());
     }
 }
