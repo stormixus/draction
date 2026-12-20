@@ -118,7 +118,7 @@ impl WorkflowEngine {
             let guard = &self.write_guard;
             let mut futures: FuturesUnordered<_> = level_nodes
                 .iter()
-                .zip(exec_results.into_iter())
+                .zip(exec_results)
                 .map(|(node, exec_result)| {
                     let ctx = &ctx;
                     let node = *node; // &&WorkflowNode -> &WorkflowNode

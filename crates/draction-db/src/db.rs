@@ -333,6 +333,7 @@ impl DractionDb {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_rule(
         &self,
         id: &str,
