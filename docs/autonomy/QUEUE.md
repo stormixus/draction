@@ -21,7 +21,8 @@ for full assessment. Recommend moving to task 3 or 5.
 **Reason**: Reduced idle tick from 30fps to 11fps. Measured 3.26% average CPU (target ≤5%).
 
 ### 4. Memory < 150MB RSS
-**Status**: TODO
+**Status**: DONE  
+**Reason**: Measured 115.4 MB average RSS with live Draky file (1.75MB embedded). Target < 150MB ✓. Previous ~400MB issue already resolved by remote branch work.
 
 ### 5. Retry after workflow moved the file
 **Status**: TODO — remote already has retry infra (b92c9f8, a477143, auto_retry tests).
