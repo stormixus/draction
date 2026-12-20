@@ -4,7 +4,7 @@ use draction_domain::ids;
 use draction_domain::rule::{Condition, GroupMode, Rule, ThenAction};
 use draction_domain::settings::Settings;
 use draction_domain::workflow::Workflow;
-use draction_engine::workflow_engine::WorkflowEngine;
+use draction_engine::workflow_engine::{EngineOutcome, WorkflowEngine};
 use draction_events::Envelope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,7 +110,24 @@ impl DractionRuntime {
         workflow: &Workflow,
         work_dir: &Path,
     ) -> Result<RunOutcome> {
-        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, false, None)
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, false, None, None)
+            .await
+    }
+
+    /// Resume a failed run's workflow from `resume` (skip the nodes before the
+    /// failed one, run the rest against the file's last known location). Used
+    /// by the manual retry path; the safety gate and parameter expansion still
+    /// run.
+    pub(crate) async fn execute_run_resuming(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        resume: &draction_engine::workflow_engine::ResumePoint,
+    ) -> Result<RunOutcome> {
+        let work_dir = Path::new(&resume.work_dir);
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, false, None, Some(resume))
             .await
     }
 
@@ -128,7 +145,7 @@ impl DractionRuntime {
         work_dir: &Path,
     ) -> Result<RunOutcome> {
         let outcome = self
-            .execute_run_inner(run_id, event_id, rule, workflow, work_dir, true, None)
+            .execute_run_inner(run_id, event_id, rule, workflow, work_dir, true, None, None)
             .await;
         // The one automatic retry consumed the approval, whatever happened
         // (step 7-3): the key must not outlive the retry it exists for.
@@ -151,7 +168,7 @@ impl DractionRuntime {
         auto_retry: bool,
         permit: Option<&crate::IngestPermit>,
     ) -> Result<RunOutcome> {
-        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, auto_retry, permit)
+        self.execute_run_inner(run_id, event_id, rule, workflow, work_dir, auto_retry, permit, None)
             .await
     }
 
@@ -165,6 +182,7 @@ impl DractionRuntime {
         work_dir: &Path,
         auto_retry: bool,
         permit: Option<&crate::IngestPermit>,
+        resume: Option<&draction_engine::workflow_engine::ResumePoint>,
     ) -> Result<RunOutcome> {
         let started_at = Utc::now().to_rfc3339();
 
@@ -193,7 +211,7 @@ impl DractionRuntime {
         // state (step 7-1f): a failure between insert_run("running") and the
         // result is recorded as a failed run, never left "running".
         match self
-            .run_workflow(run_id, event_id, rule, workflow, work_dir, auto_retry, permit)
+            .run_workflow(run_id, event_id, rule, workflow, work_dir, auto_retry, permit, resume)
             .await
         {
             Ok(outcome) => Ok(outcome),
@@ -224,6 +242,7 @@ impl DractionRuntime {
         work_dir: &Path,
         auto_retry: bool,
         permit: Option<&crate::IngestPermit>,
+        resume: Option<&draction_engine::workflow_engine::ResumePoint>,
     ) -> Result<RunOutcome> {
         let expanded = expand_workflow_params(&self.base_dir, workflow);
 
@@ -271,76 +290,110 @@ impl DractionRuntime {
         let registry = draction_engine::default_registry();
         let engine = WorkflowEngine::new(registry).with_write_guard(safety::write_guard(scopes));
 
-        match engine
-            .execute(run_id, event_id, &expanded, &work_dir.to_string_lossy())
-            .await
-        {
-            Ok(artifacts) => {
-                let summary = format!("{} -> {}", rule.name, workflow.name);
-                let artifacts_json = artifacts_to_json(&artifacts);
-                let artifacts_payload: Vec<Value> =
-                    serde_json::from_str(&artifacts_json).unwrap_or_default();
+        let outcome = match resume {
+            Some(r) => engine
+                .execute_resuming(run_id, event_id, &expanded, r)
+                .await?,
+            None => engine
+                .execute(run_id, event_id, &expanded, &work_dir.to_string_lossy())
+                .await?,
+        };
 
-                self.db.update_run_status(
-                    run_id,
-                    "completed",
-                    Some(&Utc::now().to_rfc3339()),
-                    None,
-                    Some(&artifacts_json),
-                )?;
+        if !outcome.failed() {
+            let artifacts = outcome.artifacts;
+            let summary = format!("{} -> {}", rule.name, workflow.name);
+            let artifacts_json = artifacts_to_json(&artifacts);
+            let artifacts_payload: Vec<Value> =
+                serde_json::from_str(&artifacts_json).unwrap_or_default();
 
-                // A move node relocated the file; keep undo aimed at the new path.
-                let final_path = last_artifact_path(&artifacts);
-                if let Some(path) = final_path.as_deref()
-                    && let Ok(mut stack) = self.undo_stack.lock()
-                {
-                    stack.update_dst(event_id, path);
-                }
+            self.db.update_run_status(
+                run_id,
+                "completed",
+                Some(&Utc::now().to_rfc3339()),
+                None,
+                Some(&artifacts_json),
+            )?;
 
-                self.event_bus.emit(Envelope {
-                    channel: "events".to_string(),
-                    payload: json!({
-                        "type": "RUN_FINISHED",
-                        "runId": run_id,
-                        "eventId": event_id,
-                        "ruleId": rule.id,
-                        "workflowId": workflow.id,
-                        "summary": summary,
-                        "artifacts": artifacts_payload,
-                    }),
+            // A move node relocated the file; keep undo aimed at the new path.
+            let final_path = last_artifact_path(&artifacts);
+            if let Some(path) = final_path.as_deref()
+                && let Ok(mut stack) = self.undo_stack.lock()
+            {
+                stack.update_dst(event_id, path);
+            }
+
+            self.event_bus.emit(Envelope {
+                channel: "events".to_string(),
+                payload: json!({
+                    "type": "RUN_FINISHED",
+                    "runId": run_id,
+                    "eventId": event_id,
+                    "ruleId": rule.id,
+                    "workflowId": workflow.id,
+                    "summary": summary,
+                    "artifacts": artifacts_payload,
+                }),
+            });
+
+            // The run the approval was for succeeded: forget it, so the
+            // approved set does not grow for the life of the app (7-3).
+            self.clear_confirmation_approved(event_id, &rule.id, &workflow.id);
+
+            Ok(RunOutcome {
+                run_id: Some(run_id.to_string()),
+                rule_id: Some(rule.id.clone()),
+                action: Some(summary),
+                failed: false,
+                safety_blocked: false,
+                final_path,
+            })
+        } else {
+            // A node failed. Record the partial artifacts (so a retry can find
+            // the file's last known location) and the failed node id.
+            let EngineOutcome {
+                artifacts,
+                failed_node_id,
+                error,
+            } = outcome;
+            let error = error.unwrap_or_else(|| anyhow::anyhow!("workflow failed"));
+
+            // When this run resumed from a previous failure and no node produced
+            // a file artifact (the relocating node was skipped), record the
+            // resume location so a further retry can still find the file.
+            let mut artifacts = artifacts;
+            if resume.is_some()
+                && !artifacts.iter().any(|a| a.path.is_some())
+            {
+                artifacts.push(draction_engine::node_registry::Artifact {
+                    kind: "file".into(),
+                    path: Some(work_dir.to_string_lossy().into_owned()),
+                    url: None,
                 });
-
-                // The run the approval was for succeeded: forget it, so the
-                // approved set does not grow for the life of the app (7-3).
-                self.clear_confirmation_approved(event_id, &rule.id, &workflow.id);
-
-                Ok(RunOutcome {
-                    run_id: Some(run_id.to_string()),
-                    rule_id: Some(rule.id.clone()),
-                    action: Some(summary),
-                    failed: false,
-                    safety_blocked: false,
-                    final_path,
-                })
             }
-            Err(error) => {
-                // A write-guard rejection carries the SafetyBlock; anything
-                // else is an ordinary workflow error.
-                let (error_payload, safety_blocked) =
-                    if let Some(block) = error.downcast_ref::<safety::SafetyBlock>() {
-                        (block.error_payload(), true)
-                    } else {
-                        (
-                            json!({
-                                "code": "WORKFLOW_ERROR",
-                                "message": error.to_string(),
-                                "retryable": false,
-                            }),
-                            false,
-                        )
-                    };
-                self.record_failed_run(run_id, event_id, rule, workflow, error_payload, safety_blocked)
-            }
+
+            let (error_payload, safety_blocked) =
+                if let Some(block) = error.downcast_ref::<safety::SafetyBlock>() {
+                    (block.error_payload(), true)
+                } else {
+                    (
+                        json!({
+                            "code": "WORKFLOW_ERROR",
+                            "message": error.to_string(),
+                            "retryable": true,
+                            "failedNodeId": failed_node_id,
+                        }),
+                        false,
+                    )
+                };
+            self.record_failed_run_with_partials(
+                run_id,
+                event_id,
+                rule,
+                workflow,
+                error_payload,
+                safety_blocked,
+                &artifacts,
+            )
         }
     }
 
@@ -456,12 +509,46 @@ impl DractionRuntime {
         error_payload: Value,
         safety_blocked: bool,
     ) -> Result<RunOutcome> {
+        self.record_failed_run_with_partials(
+            run_id,
+            event_id,
+            rule,
+            workflow,
+            error_payload,
+            safety_blocked,
+            &[],
+        )
+    }
+
+    /// Like [`record_failed_run`](Self::record_failed_run), but persists the
+    /// partial artifacts the nodes that ran produced and the failed node id.
+    ///
+    /// The partial artifacts are stored in `runs.artifacts_json` so a retry can
+    /// recover the file's last known location, and the failed node id is
+    /// embedded in the error payload and the RUN_FAILED event so a retry can
+    /// resume from the node that failed.
+    #[allow(clippy::too_many_arguments)]
+    fn record_failed_run_with_partials(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        rule: &Rule,
+        workflow: &Workflow,
+        error_payload: Value,
+        safety_blocked: bool,
+        partials: &[draction_engine::node_registry::Artifact],
+    ) -> Result<RunOutcome> {
+        let artifacts_json = artifacts_to_json(partials);
+        let artifacts_payload: Vec<Value> =
+            serde_json::from_str(&artifacts_json).unwrap_or_default();
+        let failed_node_id = error_payload.get("failedNodeId").and_then(|v| v.as_str());
+
         self.db.update_run_status(
             run_id,
             "failed",
             Some(&Utc::now().to_rfc3339()),
             Some(&error_payload.to_string()),
-            Some("[]"),
+            Some(&artifacts_json),
         )?;
 
         self.event_bus.emit(Envelope {
@@ -472,9 +559,9 @@ impl DractionRuntime {
                 "eventId": event_id,
                 "ruleId": rule.id,
                 "workflowId": workflow.id,
-                "failedNodeId": null,
+                "failedNodeId": failed_node_id,
                 "error": error_payload,
-                "partialArtifacts": [],
+                "partialArtifacts": artifacts_payload,
             }),
         });
 
@@ -499,10 +586,34 @@ impl DractionRuntime {
         self.retry_run_typed(run_id).await.map_err(anyhow::Error::new)
     }
 
+    /// The file's last known location recorded on a run row: the most recent
+    /// file path among its (partial) artifacts. Used to point a failed run's
+    /// automatic retry at the file's current location when a node relocated it
+    /// before failing. `None` when the run recorded no file artifact.
+    pub(crate) fn last_known_path_for_run(&self, run_id: &str) -> Option<String> {
+        let run = self.db.get_run(run_id).ok().flatten()?;
+        run.artifacts_json.as_deref().and_then(|j| {
+            serde_json::from_str::<Vec<Value>>(j).ok()
+        }).and_then(|arts| {
+            arts.iter().rev().find_map(|a| {
+                a.get("path")
+                    .and_then(|p| p.as_str())
+                    .map(|p| expand_path(&self.base_dir, p))
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+        })
+    }
+
     /// [`retry_run`](Self::retry_run) with a typed error the HTTP retry handler
     /// can map to a status code. This is the single retry path: it goes through
     /// [`execute_run`](Self::execute_run), so the safety gate and parameter
     /// expansion always run.
+    ///
+    /// When the failed run recorded partial artifacts (a node relocated the
+    /// file before failing), the retry resumes from the failed node against the
+    /// file's last known location instead of the event's original path — which
+    /// is gone once a move node has run. If the file was deleted in the
+    /// meantime, the retry fails with a clear error.
     pub async fn retry_run_typed(
         &self,
         run_id: &str,
@@ -528,13 +639,41 @@ impl DractionRuntime {
             .map_err(|e| E::Internal(e.to_string()))?
             .ok_or_else(|| E::NotFound(format!("Event not found: {}", run.event_id)))?;
 
-        let work_dir = event_file_path(&event.files_json)
-            .map(|raw| expand_path(&self.base_dir, &raw))
-            .ok_or_else(|| E::Internal("Event carries no file path".to_string()))?;
+        // The file's last known location: prefer the failed run's recorded
+        // partial artifacts (a move/rename node relocated it), then fall back
+        // to the event's original path.
+        let original = event_file_path(&event.files_json)
+            .map(|raw| expand_path(&self.base_dir, &raw));
+        let last_known = run
+            .artifacts_json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<Vec<Value>>(j).ok())
+            .and_then(|arts| {
+                arts.iter().rev().find_map(|a| {
+                    a.get("path")
+                        .and_then(|p| p.as_str())
+                        .map(|p| expand_path(&self.base_dir, p))
+                })
+            });
+
+        let work_dir = last_known.or(original.clone()).ok_or_else(|| {
+            E::Internal("Event carries no file path and no partial artifacts".to_string())
+        })?;
+
+        // The failed node id, when the run recorded one.
+        let failed_node_id = run
+            .error_json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            .and_then(|p| {
+                p.get("failedNodeId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            });
 
         if !work_dir.exists() {
             return Err(E::BadRequest(format!(
-                "Cannot retry: file no longer exists: {}",
+                "Cannot retry: the file no longer exists at {} (it was deleted or moved outside the run)",
                 work_dir.to_string_lossy()
             )));
         }
@@ -567,10 +706,31 @@ impl DractionRuntime {
             });
 
         let new_run_id = ids::new_run_id();
-        let outcome = self
-            .execute_run(&new_run_id, &run.event_id, &rule, &workflow, &work_dir)
-            .await
-            .map_err(|e| E::Internal(e.to_string()))?;
+
+        // Resume from the failed node when we know which node it was; otherwise
+        // re-run the whole workflow from the last known location.
+        let outcome = match failed_node_id {
+            Some(failed) => {
+                let resume = draction_engine::workflow_engine::ResumePoint {
+                    resume_from: failed,
+                    work_dir: work_dir.to_string_lossy().into_owned(),
+                };
+                self.execute_run_resuming(
+                    &new_run_id,
+                    &run.event_id,
+                    &rule,
+                    &workflow,
+                    &resume,
+                )
+                .await
+                .map_err(|e| E::Internal(e.to_string()))?
+            }
+            None => {
+                self.execute_run(&new_run_id, &run.event_id, &rule, &workflow, &work_dir)
+                    .await
+                    .map_err(|e| E::Internal(e.to_string()))?
+            }
+        };
 
         outcome
             .run_id

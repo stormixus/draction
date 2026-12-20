@@ -1,4 +1,5 @@
 use crate::node_registry::{Artifact, NodeContext, NodeExecutor, NodeOutput};
+use crate::executors::file_idempotency::same_content_in_dir;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -37,6 +38,25 @@ impl NodeExecutor for MoveNode {
         let src = Path::new(&ctx.work_dir);
         if !src.exists() {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));
+        }
+
+        // Idempotent retry: when the destination already holds a file with the
+        // same content (sha256), the move already happened on a previous
+        // attempt — report the existing destination instead of moving again.
+        // This makes re-running a workflow whose move node succeeded safe.
+        if let Some(existing) = same_content_in_dir(src, &dest_dir).await? {
+            tracing::info!(
+                src = %ctx.work_dir,
+                dest = %existing.display(),
+                "file already at destination (idempotent move)"
+            );
+            return Ok(NodeOutput {
+                artifacts: vec![Artifact {
+                    kind: "file".into(),
+                    path: Some(existing.to_string_lossy().into()),
+                    url: None,
+                }],
+            });
         }
 
         tokio::fs::create_dir_all(&dest_dir).await?;

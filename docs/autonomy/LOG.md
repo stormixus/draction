@@ -74,3 +74,53 @@
 - Task 7: WebSocket reconnect — TODO (check if remote has buffering; backup branch has 69cbf41)
 - Task 8: Docs — TODO
 - Task 9: If time remains — TODO
+## 2026-12-21 — Task 4: Memory < 150MB RSS — DONE
+
+### Measurement
+- **Method**: Release build, temp data dir, `ps -o rss` sampled every 5s over 60s
+- **Live Draky file**: `apps/draction-native/assets/draky-lottie/draky.json` (1.75MB, embedded via `include_bytes!`)
+- **Results**: Sample 1 (5s): 123.0 MB; samples 2-12 (steady): 114.3–115.1 MB; **Average: 115.4 MB**
+- **Target**: < 150MB → ✓ PASS
+- The brief's "~400MB with a 1.7MB file" issue was already resolved by remote branch work; no code changes needed.
+
+## 2026-12-21 — Task 5: Retry after workflow moved the file — DONE
+
+### Problem
+The remote branch's retry used the event's ORIGINAL file path. When a move/rename node
+relocated the file before a later node failed, the original path was gone and both auto-
+and manual retry failed with "file no longer exists" / "source file not found".
+
+### Changes
+**Engine (`draction-engine`)**:
+- `execute` now returns `EngineOutcome { artifacts, failed_node_id, error }`. A node failure
+  returns `Ok` with `failed()` true + partial artifacts + failed node id (structural errors
+  like cycles still return `Err`). Added `last_file_path()` helper.
+- Added `ResumePoint { resume_from, work_dir }` + `execute_resuming`: skips nodes
+  topologically before `resume_from`, runs the rest against the file's last known location.
+- New `executors/file_idempotency.rs`: `same_content_in_dir(src, dir)` finds a file in `dir`
+  with matching sha256. move/copy/rename use it so a repeated run is a safe no-op.
+
+**App-core (`draction-app-core`)**:
+- `run_workflow` records partial artifacts + failed node id on failure
+  (`record_failed_run_with_partials`); a resumed run with no file artifact records its resume
+  location so the retry chain is preserved.
+- `retry_run_typed` prefers the failed run's recorded partial artifact (last known location)
+  over the event's original path, and resumes from the recorded failed node. Clear error when
+  the file was deleted meanwhile.
+- `run_matched_rules` (auto-retry) updates `current` from partial artifacts on failure via
+  `last_known_path_for_run`.
+
+### Tests (new: `crates/draction-app-core/tests/retry_resume_test.rs`)
+- `fail_after_move_records_the_moved_location`
+- `fail_after_rename_retry_resumes_from_the_failed_node`
+- `retry_twice_is_repeatable`
+- `retry_after_user_deleted_the_file_reports_clearly`
+
+### Gates (all measured)
+- `cargo build -p draction-native --release`: PASS
+- `cargo test --workspace`: PASS (30 ok result lines, 0 failed; +4 new retry tests)
+- `cargo clippy -p draction-native --all-targets -- -D warnings`: PASS
+- `cargo build -p draction-desktop`: PASS
+
+### Notes
+- Fixed a missing-quote typo introduced during editing in rename_node.rs (`Path::new(".")`).

@@ -25,8 +25,10 @@ for full assessment. Recommend moving to task 3 or 5.
 **Reason**: Measured 115.4 MB average RSS with live Draky file (1.75MB embedded). Target < 150MB ✓. Previous ~400MB issue already resolved by remote branch work.
 
 ### 5. Retry after workflow moved the file
-**Status**: TODO — remote already has retry infra (b92c9f8, a477143, auto_retry tests).
-Verify brief's cases: fail after move, fail after rename, retry twice, user-deleted file.
+**Status**: DONE  
+**Reason**: Engine returns partial artifacts + failed node id on failure; retry resumes from the
+failed node using the last known file location; move/copy/rename idempotent (sha256). 4 new tests
+(fail after move, fail after rename, retry twice, file deleted → clear error). All gates green.
 
 ### 6. Overlay interaction regressions
 **Status**: TODO — remote has de1c12e (snap crash fix). Verify regression test exists;

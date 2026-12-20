@@ -162,9 +162,10 @@ pub(crate) async fn run_matched_rules(
             continue;
         };
 
+        let run_id = ids::new_run_id();
         let outcome = runtime
             .execute_run_with_permit(
-                &ids::new_run_id(),
+                &run_id,
                 event_id,
                 rule,
                 workflow,
@@ -176,9 +177,14 @@ pub(crate) async fn run_matched_rules(
             .ok()?;
 
         // A move or rename node relocated the file; the next rule (and the
-        // automatic retry) works on the new path.
-        if let Some(final_path) = outcome.final_path.clone() {
-            current = PathBuf::from(final_path);
+        // automatic retry) works on the new path. On success this is the run's
+        // final artifact; on failure it is the last known location recorded
+        // from the partial artifacts of the nodes that ran before the failure.
+        let relocated = outcome.final_path.clone().or_else(|| {
+            outcome.failed.then(|| runtime.last_known_path_for_run(&run_id)).flatten()
+        });
+        if let Some(path) = relocated {
+            current = PathBuf::from(path);
         }
         if let Some(action) = outcome.action {
             actions.push(action);

@@ -1,4 +1,5 @@
 use crate::node_registry::{Artifact, NodeContext, NodeExecutor, NodeOutput};
+use crate::executors::file_idempotency::same_content_in_dir;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Local;
@@ -48,6 +49,26 @@ impl NodeExecutor for RenameNode {
                 artifacts: vec![Artifact {
                     kind: "file".into(),
                     path: Some(dest.to_string_lossy().into()),
+                    url: None,
+                }],
+            });
+        }
+
+        // Idempotent retry: when the destination already holds a file with the
+        // same content (sha256), the rename already happened on a previous
+        // attempt — report the existing destination instead of renaming again.
+        if let Some(existing) = same_content_in_dir(src, dest.parent().unwrap_or(Path::new("."))).await?
+            && existing != src
+        {
+            tracing::info!(
+                src = %ctx.work_dir,
+                dest = %existing.display(),
+                "file already at rename target (idempotent rename)"
+            );
+            return Ok(NodeOutput {
+                artifacts: vec![Artifact {
+                    kind: "file".into(),
+                    path: Some(existing.to_string_lossy().into()),
                     url: None,
                 }],
             });
