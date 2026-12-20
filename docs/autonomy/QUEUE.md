@@ -38,8 +38,10 @@ snap resolution test, clamp-off-monitor (multi-monitor bounds) test, and no-snap
 test. 242 native tests pass; clippy -D warnings clean.
 
 ### 7. WebSocket reconnect
-**Status**: TODO — check if remote has event buffering/`?since=`; if not, port from
-`iced-native-port-local-backup` (69cbf41).
+**Status**: DONE  
+**Reason**: Remote had no reconnect support. Ported event buffering to EventBus (bounded
+VecDeque) + `get_events_since`/`get_all_buffered`, added `?since=<eventId>` to the WS upgrade
+with replay on reconnect, and 3 tests (buffering/replay, capacity limit, subscription). 
 
 ### 8. Docs
 **Status**: TODO

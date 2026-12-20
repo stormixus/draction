@@ -152,3 +152,37 @@ added by de1c12e. It reproduces the drag→settle→snap flow that used to panic
 - `cargo test --workspace`: PASS (30 ok, 0 failed)
 - `cargo clippy -p draction-native --all-targets -- -D warnings`: PASS
 - `cargo build -p draction-desktop`: PASS
+
+## 2026-12-21 — Task 7: WebSocket reconnect — DONE
+
+### Finding
+The remote branch had no WebSocket reconnect support: `EventBus` was a bare broadcast
+channel and the WS handler subscribed live with no replay. A client that dropped its
+connection missed every event emitted while disconnected.
+
+### Changes (ported from iced-native-port-local-backup 69cbf41)
+**Events (`draction-events`)**:
+- `EventBus` now keeps a bounded `VecDeque` buffer of recent envelopes (capacity = the
+  broadcast channel capacity). `emit` pushes to the buffer (evicting the oldest) and
+  broadcasts.
+- `get_events_since(event_id)` returns the buffered envelopes after the one whose
+  `payload.eventId` matches (exclusive); `None` when the id isn't buffered.
+- `get_all_buffered()` returns the whole buffer.
+
+**API (`draction-api`)**:
+- WS upgrade accepts `?since=<eventId>`; on connect it replays the buffered events after
+  that id before subscribing to the live stream, so a reconnecting client catches up on
+  what it missed.
+
+### Tests (new: `crates/draction-events/tests/reconnect_test.rs`)
+- `test_event_buffering_and_replay` — buffer contents, since-exclusive replay, empty tail,
+  unknown id → None.
+- `test_buffer_capacity_limit` — buffer evicts beyond capacity.
+- `test_subscription_still_works` — live broadcast unaffected by buffering.
+
+### Gates
+- `cargo test -p draction-events`: PASS (3 new tests)
+- `cargo test --workspace`: PASS (31 ok, 0 failed)
+- `cargo clippy -p draction-api -p draction-events --all-targets -- -D warnings`: PASS
+- `cargo clippy -p draction-native --all-targets -- -D warnings`: PASS
+- `cargo build -p draction-desktop`: PASS
