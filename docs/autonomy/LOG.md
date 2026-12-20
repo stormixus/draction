@@ -35,6 +35,23 @@
 - Mark task 3 as DONE in queue
 - Move to next actionable task (task 5: retry verification, or task 6: overlay regressions)
 
+## 2026-12-21 — Task 4: Memory < 150MB — DONE
+
+### Measurement
+- **Method**: Release build, temp data dir, `ps -o rss` sampled every 5s over 60s
+- **Live Draky file**: `apps/draction-native/assets/draky-lottie/draky.json` (1.75MB, embedded via `include_bytes!`)
+- **Results**:
+  - Sample 1 (5s, stabilizing): 123.0 MB
+  - Samples 2-12 (steady state): 114.3 - 115.1 MB
+  - **Average: 115.4 MB**
+- **Target**: < 150MB
+- **Status**: ✓ PASS (115.4 MB < 150 MB)
+
+### Notes
+- The brief mentioned "was ~400MB with a 1.7MB file" — the current measurement shows
+  the remote branch's work already resolved this (115 MB vs 400 MB).
+- No code changes needed; the memory target is already met.
+
 ---
 
 ## Previous session summary (carried forward)
