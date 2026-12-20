@@ -163,10 +163,10 @@ fn expand_runtime_path(path: &str, base_dir: &Path) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/Draction/") {
         return base_dir.join(rest);
     }
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
     }
     PathBuf::from(path)
 }

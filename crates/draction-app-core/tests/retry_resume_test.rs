@@ -13,9 +13,9 @@
 //! touches `~/Draction`.
 
 use draction_app_core::DractionRuntime;
-use draction_domain::rule::{Condition, Op, Rule, ThenAction};
+use draction_domain::rule::{Condition, Rule, ThenAction};
 use draction_domain::workflow::{Edge, Workflow, WorkflowNode};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use tempfile::TempDir;
 
