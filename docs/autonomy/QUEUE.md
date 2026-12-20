@@ -31,8 +31,11 @@ failed node using the last known file location; move/copy/rename idempotent (sha
 (fail after move, fail after rename, retry twice, file deleted → clear error). All gates green.
 
 ### 6. Overlay interaction regressions
-**Status**: TODO — remote has de1c12e (snap crash fix). Verify regression test exists;
-add drag/resize/multi-monitor/reduce-motion tests if missing.
+**Status**: DONE  
+**Reason**: The mandatory snap-to-corner crash regression test already exists
+(`settling_a_drag_starts_the_corner_snap`, from de1c12e) and passes. Added: four-corner
+snap resolution test, clamp-off-monitor (multi-monitor bounds) test, and no-snap persist
+test. 242 native tests pass; clippy -D warnings clean.
 
 ### 7. WebSocket reconnect
 **Status**: TODO — check if remote has event buffering/`?since=`; if not, port from

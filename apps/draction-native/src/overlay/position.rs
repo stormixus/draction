@@ -147,6 +147,32 @@ mod tests {
         );
     }
 
+    /// Regression cover for the brief's "snap to each corner": every quadrant
+    /// resolves to a distinct, on-monitor corner inset by the margin.
+    #[test]
+    fn nearest_corner_resolves_all_four_corners() {
+        let right = MONITOR[0] - WINDOW[0] - SNAP_MARGIN;
+        let bottom = MONITOR[1] - WINDOW[1] - SNAP_MARGIN;
+        // A point well inside each quadrant's half of the monitor.
+        let cases: [([f32; 2], [f32; 2]); 4] = [
+            ([100.0, 100.0], [SNAP_MARGIN, SNAP_MARGIN]),                       // top-left
+            ([1500.0, 100.0], [right, SNAP_MARGIN]),                            // top-right
+            ([100.0, 900.0], [SNAP_MARGIN, bottom]),                           // bottom-left
+            ([1500.0, 900.0], [right, bottom]),                                 // bottom-right
+        ];
+        for (pos, expected) in cases {
+            assert_eq!(nearest_corner(pos, WINDOW, MONITOR), expected, "corner for {pos:?}");
+            // Every snap target keeps the window fully on the monitor.
+            let clamped = clamp_to_monitor(expected, WINDOW, MONITOR);
+            assert_eq!(clamped, expected, "snap target {expected:?} must already be on-monitor");
+        }
+        // The four corners are distinct.
+        let mut corners: Vec<[f32; 2]> = cases.iter().map(|(_, c)| *c).collect();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        corners.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3);
+        assert_eq!(corners.len(), 4, "the four snap corners must be distinct");
+    }
+
     #[test]
     fn clamp_keeps_the_window_on_the_monitor() {
         assert_eq!(clamp_to_monitor([-50.0, -50.0], WINDOW, MONITOR), [0.0, 0.0]);

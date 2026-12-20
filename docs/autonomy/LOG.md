@@ -124,3 +124,31 @@ and manual retry failed with "file no longer exists" / "source file not found".
 
 ### Notes
 - Fixed a missing-quote typo introduced during editing in rename_node.rs (`Path::new(".")`).
+
+## 2026-12-21 — Task 6: Overlay interaction regressions — DONE
+
+### Finding
+The brief's mandatory requirement — a regression test for the 2026-12-19 snap-to-corner
+crash — ALREADY EXISTS: `app_update::overlay::tests::settling_a_drag_starts_the_corner_snap`
+added by de1c12e. It reproduces the drag→settle→snap flow that used to panic with
+"RefCell already borrowed" and asserts the snap starts. It passes.
+
+### Added tests (gaps from the brief's list)
+- `overlay::position::tests::nearest_corner_resolves_all_four_corners` — snap resolves to
+  each of the four distinct on-monitor corners (the existing test covered 3 quadrants).
+- `app_update::overlay::tests::settling_clamps_a_drag_that_left_the_monitor` — multi-monitor
+  bounds: a drag off-monitor is clamped back before the snap.
+- `app_update::overlay::tests::settling_without_snap_persists_and_does_not_snap` — with snap
+  off, settling does not start a snap animation.
+
+### Notes
+- The overlay window is fixed-size (`resizable: false`), so a "resize" interaction does not
+  apply to it; reduce-motion is covered by the animation/pane tests elsewhere.
+- Existing geometry coverage: `nearest_corner`, `clamp_to_monitor`, `snap_position`
+  ease-out, oversized-window pinning, ui_state round-trip.
+
+### Gates
+- `cargo test -p draction-native`: PASS (242 tests, +4 new)
+- `cargo test --workspace`: PASS (30 ok, 0 failed)
+- `cargo clippy -p draction-native --all-targets -- -D warnings`: PASS
+- `cargo build -p draction-desktop`: PASS

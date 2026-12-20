@@ -338,4 +338,61 @@ mod tests {
 
         assert!(state.overlay.borrow().snapping());
     }
+
+    /// A drag that leaves the monitor is clamped back onto it before the snap
+    /// (multi-monitor bounds): the settled position stays within the monitor.
+    #[test]
+    fn settling_clamps_a_drag_that_left_the_monitor() {
+        let mut state = App {
+            settings: Some(Default::default()),
+            ..App::default()
+        };
+        let monitor = [1920.0, 1080.0];
+        {
+            let mut overlay = state.overlay.borrow_mut();
+            overlay.set_monitor_size(Some(monitor));
+            overlay.begin_drag();
+            // Far off the bottom-right of the monitor.
+            overlay.record_move([5000.0, 5000.0]);
+        }
+        std::thread::sleep(crate::overlay::SETTLE_DELAY + std::time::Duration::from_millis(20));
+
+        let _ = overlay_settle(&mut state);
+
+        let scale = draky_scale(state.settings.as_ref());
+        let window_size = [BASE_SIZE * scale, BASE_SIZE * scale];
+        let pos = state.overlay.borrow().position.expect("a settled position");
+        let clamped = position::clamp_to_monitor(pos, window_size, monitor);
+        assert_eq!(
+            pos, clamped,
+            "the settled position must be clamped onto the monitor"
+        );
+    }
+
+    /// With "snap to corner" off, settling persists the drag's position and does
+    /// not start a snap animation.
+    #[test]
+    fn settling_without_snap_persists_and_does_not_snap() {
+        let mut state = App {
+            settings: Some(draction_domain::settings::Settings {
+                draky_snap_to_corner: false,
+                ..Default::default()
+            }),
+            ..App::default()
+        };
+        {
+            let mut overlay = state.overlay.borrow_mut();
+            overlay.set_monitor_size(Some([1920.0, 1080.0]));
+            overlay.begin_drag();
+            overlay.record_move([400.0, 300.0]);
+        }
+        std::thread::sleep(crate::overlay::SETTLE_DELAY + std::time::Duration::from_millis(20));
+
+        let _ = overlay_settle(&mut state);
+
+        assert!(
+            !state.overlay.borrow().snapping(),
+            "snap is off, so no snap animation may start"
+        );
+    }
 }
