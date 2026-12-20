@@ -35,11 +35,20 @@
 - **자동 재시도 실반영**: 실패한 실행은 2초 뒤 한 번 자동 재시도됩니다.
   이 설정은 그동안 저장만 되고 무시되었는데 이제 실제로 동작합니다
   (기본은 꺼짐).
+- **옮겨진 파일 이후의 재시도**: 파일이 옮겨진(이름 변경된) 뒤 실패한 실행도
+  이제 재시도할 수 있습니다. 엔진이 각 노드의 산출물(파일 위치)과 실패한 노드
+  ID를 실행 기록에 남기고, 재시도는 실패한 노드부터 파일의 마지막 위치에서
+  이어집니다. 옮김/ 복사/ 이름 변경 노드는 대상 폴더에 같은 내용(sha256)의
+  파일이 이미 있으면 중복 실행 대신 기존 위치를 반환하므로(멱등), 재시도를
+  두 번 해도 안전합니다. 파일을 중간에 삭제했다면 명확한 오류가 납니다.
+- **WebSocket 다시 연결**: 이벤트 버스가 최근 이벤트를 버퍼링해 두고, WS 연결에
+  `?since=<eventId>`를 붙이면 그 이후의 놓친 이벤트를 다시 보내줍니다.
+- **유휴 CPU 절감**: 오버레이 유휴 틱을 30fps에서 11fps로 낮춰 앱 전체
+  유휴 CPU를 약 12–13%에서 3.3%로 줄였습니다(목표 ≤5%).
+- **메모리**: 실시간 Draky Lottie 파일 기준 평균 RSS 115MB로, 150MB
+  목표 안에 있습니다.
 ## 아직 동작하지 않는 것
 
-- 파일이 이미 옮겨진 뒤 실패한 실행의 자동 재시도는 파일을 못 찾습니다
-  (옮겨진 파일은 남아 있지만 재시도가 옛 경로를 사용합니다).
-- 유휴 CPU 사용률이 코어 하나당 약 7%로, 5% 목표를 채우지 못합니다.
 - Smooth(Lottie) 모드에서도 스프라이트 표(~64 MB)가 시작 때 디코딩됩니다.
 - 동작 감소(reduce_motion)에서 설정 미리보기는 Lottie 정지 프레임 대신
   스프라이트 프레임을 보여줍니다.
@@ -68,8 +77,16 @@
   >100-file batches; ingest concurrency defaults to 1 (serial, was
   hardcoded 4); the auto-retry setting now works (off by default).
 - **Korean/English UI** throughout; times in the local timezone.
-- **Still not working**: auto retry after a move-then-fail (stale path);
-  idle CPU ~7% of one core (target <5%); the sprite table is decoded at
-  boot even in Smooth mode; previews show sprite frames under
-  reduce_motion; no update channel; pairing has no backend; dangerous
-  nodes cannot run in this version.
+- **Retry after a move-then-fail now works**: the engine records each node's
+  output path and the failed node id in the run log; retry resumes from the
+  failed node against the file's last known location. Move/copy/rename are
+  idempotent (a same-sha256 destination is reported instead of duplicated), so
+  retrying twice is safe; a file deleted meanwhile reports a clear error.
+- **WebSocket reconnect**: the event bus buffers recent events and the WS
+  endpoint accepts `?since=<eventId>` to replay what a reconnecting client missed.
+- **Idle CPU cut**: the overlay's idle tick dropped from 30fps to 11fps, taking
+  app-wide idle CPU from ~12–13% to ~3.3% (target ≤5%).
+- **Memory**: average RSS ~115 MB with the live Draky Lottie file (target <150 MB).
+- **Still not working**: the sprite table is decoded at boot even in Smooth
+  mode; previews show sprite frames under reduce_motion; no update channel;
+  pairing has no backend; dangerous nodes cannot run in this version.

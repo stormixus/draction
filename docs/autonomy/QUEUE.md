@@ -44,7 +44,11 @@ VecDeque) + `get_events_since`/`get_all_buffered`, added `?since=<eventId>` to t
 with replay on reconnect, and 3 tests (buffering/replay, capacity limit, subscription). 
 
 ### 8. Docs
-**Status**: TODO
+**Status**: DONE  
+**Reason**: Updated CHANGELOG.md (Korean + English) — moved "auto retry after move-then-fail"
+and "idle CPU ~7%" from the "still not working" list to fixed entries; added retry-resume,
+WebSocket reconnect, idle CPU, and memory notes. Parity checklist and draky-lottie.md already
+accurate (iced embeds the runtime, no socket; animation docs unaffected).
 
 ### 9. If time remains
 **Status**: TODO

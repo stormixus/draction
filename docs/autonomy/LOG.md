@@ -186,3 +186,25 @@ connection missed every event emitted while disconnected.
 - `cargo clippy -p draction-api -p draction-events --all-targets -- -D warnings`: PASS
 - `cargo clippy -p draction-native --all-targets -- -D warnings`: PASS
 - `cargo build -p draction-desktop`: PASS
+
+## 2026-12-21 — Task 8: Docs — DONE
+
+### Changes
+- **CHANGELOG.md** (Korean + English): moved two items out of the "아직 동작하지
+  않는 것 / Still not working" list into the fixed/added sections, since this
+  session resolved them:
+  - "auto retry after a move-then-fail (stale path)" → now works (task 5: retry
+    resumes from the failed node at the last known location; idempotent
+    move/copy/rename; clear error if the file was deleted).
+  - "idle CPU ~7% of one core" → now ~3.3% (task 3: idle tick 30fps → 11fps).
+  - Added entries: WebSocket reconnect (`?since=` replay), memory (~115 MB RSS).
+- **iced-parity-checklist.md**: reviewed; already accurate. It notes the iced app
+  embeds the runtime and receives events via the in-process bus (no socket), so
+  the task 7 WebSocket reconnect work serves external API clients — consistent,
+  no change needed.
+- **draky-lottie.md**: reviewed; documents the animation runtime (dotlottie-rs),
+  unaffected by this session's changes.
+
+### Note
+Cleaned stray non-Korean CJK characters that slipped into the Korean CHANGELOG
+edits (verified: 0 remaining).
