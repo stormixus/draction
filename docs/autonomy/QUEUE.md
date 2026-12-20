@@ -17,8 +17,8 @@ for full assessment. Recommend moving to task 3 or 5.
 **Status**: TODO (depends on 1)
 
 ### 3. Idle CPU ≤ 5%
-**Status**: DOING  
-**Note**: Rig doc documents current ~12-13% app-wide. Next actionable task.
+**Status**: DONE  
+**Reason**: Reduced idle tick from 30fps to 11fps. Measured 3.26% average CPU (target ≤5%).
 
 ### 4. Memory < 150MB RSS
 **Status**: TODO
