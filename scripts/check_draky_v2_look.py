@@ -256,7 +256,7 @@ def main():
             cx = cb[0] + (px - pb[0]) * (cb[2] - cb[0]) / (pb[2] - pb[0])
             cy = cb[1] + (py - pb[1]) * (cb[3] - cb[1]) / (pb[3] - pb[1])
             i = (py * pw + px) * pch
-            j = (int(cy) * sw + int(cx)) * sch
+            j = (int(cy) * sw + (x0 + int(cx))) * sch
             if max(abs(ppx[i] - spx[j]), abs(ppx[i + 1] - spx[j + 1]),
                    abs(ppx[i + 2] - spx[j + 2])) < MATCH_TOL:
                 good += 1

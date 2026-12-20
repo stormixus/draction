@@ -6,17 +6,19 @@ Regenerated 2026-12-21 after branch reconciliation (local branch reset to
 ## Tasks
 
 ### 1. Draky v2 fixes
-**Status**: DOING
-**Note**: Builder + checker + sheet render all run on this branch. Checker currently
-FAILS: idle first-frame match 0.798 < 0.93. Brief targets: no warnings, ≥88% pixel
-match vs pose PNGs, ≤300KB (candidate is 196KB ✓). Fix eat/sleep black sliver,
-normal-mouth teeth, fail sad face, sleep sitting pose, eat hands-to-mouth.
+**Status**: BLOCKED  
+**Reason**: Threshold ambiguity — checker requires idle match ≥0.93, but rig doc documents
+~90% ceiling due to SVG-vs-PNG rasterization differences. Current: 0.817. Brief says
+"don't chase more" than ~90% and gates on pose-PNG match ≥88% (no tooling exists).
+Candidate meets structural requirements (196KB, all markers, loops close). See LOG.md
+for full assessment. Recommend moving to task 3 or 5.
 
 ### 2. Ship Draky v2
 **Status**: TODO (depends on 1)
 
 ### 3. Idle CPU ≤ 5%
-**Status**: TODO (rig doc: currently ~12-13% app-wide)
+**Status**: DOING  
+**Note**: Rig doc documents current ~12-13% app-wide. Next actionable task.
 
 ### 4. Memory < 150MB RSS
 **Status**: TODO
