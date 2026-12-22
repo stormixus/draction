@@ -1,5 +1,4 @@
 /// Tauri commands for the overlay window
-
 use tauri::WebviewWindow;
 
 #[tauri::command]

@@ -25,6 +25,15 @@ pub struct Artifact {
 pub trait NodeExecutor: Send + Sync {
     fn kind(&self) -> &'static str;
     async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput>;
+
+    /// The file-system paths this node would write to, resolved with the same
+    /// logic `execute` uses (no second copy of the resolution). Used by the
+    /// safety preflight to check write scopes before anything runs. There is
+    /// deliberately **no default**: every executor must state its write targets
+    /// explicitly, so a new node that forgets them is a compile error instead of
+    /// a silent hole in the gate. Nodes that never write files (e.g. webhook)
+    /// return an empty list.
+    fn write_targets(&self, ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>>;
 }
 
 pub struct NodeRegistry {
@@ -68,6 +77,13 @@ mod tests {
     impl NodeExecutor for StubNode {
         fn kind(&self) -> &'static str {
             self.kind
+        }
+        fn write_targets(
+            &self,
+            _ctx: &NodeContext,
+            _params: &Value,
+        ) -> Result<Vec<std::path::PathBuf>> {
+            Ok(Vec::new())
         }
         async fn execute(&self, _ctx: &NodeContext, _params: Value) -> Result<NodeOutput> {
             Ok(NodeOutput { artifacts: vec![] })

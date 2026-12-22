@@ -11,6 +11,16 @@ impl NodeExecutor for WebhookNode {
         "webhook"
     }
 
+    /// A webhook node never writes to the file system, so it has no write
+    /// targets. Stated explicitly because the trait has no default.
+    fn write_targets(
+        &self,
+        _ctx: &NodeContext,
+        _params: &Value,
+    ) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
+    }
+
     async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
         let url = params["url"]
             .as_str()

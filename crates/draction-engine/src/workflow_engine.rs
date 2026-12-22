@@ -1,18 +1,78 @@
-use crate::node_registry::{NodeContext, NodeRegistry};
+use crate::node_registry::{Artifact, NodeContext, NodeExecutor, NodeOutput, NodeRegistry};
 use draction_domain::workflow::Workflow;
 use anyhow::Result;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tracing::{info, error};
+
+/// A check run directly before each node executes, so a write target that can
+/// only be known during the run is still gated. Returning `Err` aborts the run
+/// with that error (the safety gate turns it into a `SAFETY_BLOCKED` row).
+pub type WriteGuard = Arc<dyn Fn(&dyn NodeExecutor, &NodeContext, &Value) -> Result<()> + Send + Sync>;
+
+/// The outcome of a workflow execution.
+///
+/// A run that completes every node has `failed_node_id == None` and `error ==
+/// None`. A run aborted by a node failure carries the id of the node that
+/// failed, its error, and every artifact the nodes that *did* run produced —
+/// so a caller can record the partial progress and later resume from the
+/// failed node using the last known file location.
+#[derive(Debug)]
+pub struct EngineOutcome {
+    /// Artifacts produced by the nodes that ran, in execution order.
+    pub artifacts: Vec<Artifact>,
+    /// The node that aborted the run, when one failed.
+    pub failed_node_id: Option<String>,
+    /// The error from the failed node, when one failed.
+    pub error: Option<anyhow::Error>,
+}
+
+impl EngineOutcome {
+    /// True when a node failed and the run was aborted.
+    pub fn failed(&self) -> bool {
+        self.failed_node_id.is_some()
+    }
+
+    /// The most recent file path any produced artifact points at — the file's
+    /// last known location. Used to resume a failed run.
+    pub fn last_file_path(&self) -> Option<String> {
+        self.artifacts
+            .iter()
+            .rev()
+            .find_map(|a| a.path.clone())
+    }
+}
+
+/// Where a resumed run picks up after a previous attempt failed.
+///
+/// `resume_from` is the node that failed last time; every node topologically
+/// before it is treated as already completed and skipped. `work_dir` is the
+/// file's last known location, fed to the first node that runs again.
+#[derive(Debug, Clone)]
+pub struct ResumePoint {
+    /// The node to resume from (the one that failed); nodes before it are skipped.
+    pub resume_from: String,
+    /// The file's current location, input to the first node that runs.
+    pub work_dir: String,
+}
 
 pub struct WorkflowEngine {
     pub registry: NodeRegistry,
+    write_guard: Option<WriteGuard>,
 }
 
 impl WorkflowEngine {
     pub fn new(registry: NodeRegistry) -> Self {
-        Self { registry }
+        Self { registry, write_guard: None }
+    }
+
+    /// Attach a [`WriteGuard`] that runs before every node executes.
+    pub fn with_write_guard(mut self, guard: WriteGuard) -> Self {
+        self.write_guard = Some(guard);
+        self
     }
 
     /// Execute a workflow with level-based parallelism.
@@ -22,13 +82,42 @@ impl WorkflowEngine {
     /// Within a level, nodes execute concurrently via `FuturesUnordered`.
     /// Fail-fast: if any node in a level fails, the entire run is aborted
     /// and remaining levels are skipped.
+    ///
+    /// Returns an [`EngineOutcome`] carrying every artifact the nodes that ran
+    /// produced. On a node failure the outcome is `Ok` with `failed()` true,
+    /// the failed node's id and error, and the partial artifacts — structural
+    /// errors (a cycle, an edge to an unknown node) still return `Err`.
     pub async fn execute(
         &self,
         run_id: &str,
         event_id: &str,
         workflow: &Workflow,
         work_dir: &str,
-    ) -> Result<()> {
+    ) -> Result<EngineOutcome> {
+        self.execute_inner(run_id, event_id, workflow, work_dir, None).await
+    }
+
+    /// Resume a previously failed run: skip `resume.completed_nodes` and run
+    /// the rest against `resume.work_dir` (the file's last known location).
+    pub async fn execute_resuming(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        workflow: &Workflow,
+        resume: &ResumePoint,
+    ) -> Result<EngineOutcome> {
+        self.execute_inner(run_id, event_id, workflow, &resume.work_dir, Some(resume))
+            .await
+    }
+
+    async fn execute_inner(
+        &self,
+        run_id: &str,
+        event_id: &str,
+        workflow: &Workflow,
+        work_dir: &str,
+        resume: Option<&ResumePoint>,
+    ) -> Result<EngineOutcome> {
         let ctx = NodeContext {
             run_id: run_id.to_string(),
             event_id: event_id.to_string(),
@@ -36,7 +125,11 @@ impl WorkflowEngine {
         };
 
         if workflow.nodes.is_empty() {
-            return Ok(());
+            return Ok(EngineOutcome {
+                artifacts: vec![],
+                failed_node_id: None,
+                error: None,
+            });
         }
 
         // 1. Topological sort.
@@ -82,7 +175,26 @@ impl WorkflowEngine {
             levels[d].push(node);
         }
 
+        // Nodes that already completed on a previous attempt are skipped. On a
+        // resume, every node topologically before `resume_from` is treated as
+        // completed; `resume_from` itself and everything after it run again.
+        let skip: std::collections::HashSet<String> = match resume {
+            Some(r) => {
+                let mut set = std::collections::HashSet::new();
+                for node in &ordered {
+                    if node.id == r.resume_from {
+                        break;
+                    }
+                    set.insert(node.id.clone());
+                }
+                set
+            }
+            None => std::collections::HashSet::new(),
+        };
+        let skip_has = |id: &str| skip.contains(id);
+
         // 5. Execute level by level.
+        let mut artifacts: Vec<Artifact> = Vec::new();
         for level_nodes in &levels {
             // Pre-resolve executor references.
             let exec_results: Vec<Result<&dyn crate::node_registry::NodeExecutor>> =
@@ -96,18 +208,32 @@ impl WorkflowEngine {
                     .collect();
 
             // Build parallel futures for this level.
+            let guard = &self.write_guard;
             let mut futures: FuturesUnordered<_> = level_nodes
                 .iter()
-                .zip(exec_results.into_iter())
+                .zip(exec_results)
                 .map(|(node, exec_result)| {
                     let ctx = &ctx;
                     let node = *node; // &&WorkflowNode -> &WorkflowNode
                     let params = node.params.clone();
+                    let skipped = skip_has(node.id.as_str());
                     async move {
+                        // A node that already completed on a previous attempt
+                        // is not run again; it contributes no new artifacts.
+                        if skipped {
+                            return (node.id.as_str(), Ok(NodeOutput { artifacts: vec![] }));
+                        }
                         let executor = match exec_result {
                             Ok(e) => e,
                             Err(e) => return (node.id.as_str(), Err(e)),
                         };
+                        // Safety gate: re-check this node's write targets right
+                        // before it runs, for targets only knowable during the run.
+                        if let Some(g) = guard
+                            && let Err(e) = g(executor, ctx, &params)
+                        {
+                            return (node.id.as_str(), Err(e));
+                        }
                         info!(
                             run_id = %ctx.run_id,
                             node_id = %node.id,
@@ -123,8 +249,9 @@ impl WorkflowEngine {
             // Wait for all nodes in this level, fail-fast.
             while let Some((node_id, result)) = futures.next().await {
                 match result {
-                    Ok(_output) => {
+                    Ok(output) => {
                         info!(node_id = %node_id, "node succeeded");
+                        artifacts.extend(output.artifacts);
                     }
                     Err(err) => {
                         error!(
@@ -132,13 +259,21 @@ impl WorkflowEngine {
                             %err,
                             "node failed — aborting run (fail-fast)"
                         );
-                        return Err(err);
+                        return Ok(EngineOutcome {
+                            artifacts,
+                            failed_node_id: Some(node_id.to_string()),
+                            error: Some(err),
+                        });
                     }
                 }
             }
         }
 
-        Ok(())
+        Ok(EngineOutcome {
+            artifacts,
+            failed_node_id: None,
+            error: None,
+        })
     }
 }
 
@@ -256,6 +391,13 @@ mod tests {
         fn kind(&self) -> &'static str {
             self.kind
         }
+        fn write_targets(
+            &self,
+            _ctx: &NodeContext,
+            _params: &Value,
+        ) -> Result<Vec<std::path::PathBuf>> {
+            Ok(Vec::new())
+        }
         async fn execute(&self, ctx: &NodeContext, _params: Value) -> Result<NodeOutput> {
             self.log.lock().unwrap().push(format!("{}:{}", self.kind, ctx.run_id));
             if self.fail {
@@ -365,8 +507,10 @@ mod tests {
             edges: vec![edge("a", "b"), edge("b", "c")],
         };
 
-        let err = engine.execute("r", "e", &wf, "/tmp").await.unwrap_err();
-        assert!(err.to_string().contains("boom"));
+        let outcome = engine.execute("r", "e", &wf, "/tmp").await.unwrap();
+        assert!(outcome.failed(), "the boom node must fail the run");
+        assert_eq!(outcome.failed_node_id.as_deref(), Some("b"));
+        assert!(outcome.error.as_ref().unwrap().to_string().contains("boom"));
 
         // The third node must NOT have been invoked
         let log = log.lock().unwrap().clone();
@@ -383,8 +527,10 @@ mod tests {
             nodes: vec![node("n1", "missing_type")],
             edges: vec![],
         };
-        let err = engine.execute("r", "e", &wf, "/tmp").await.unwrap_err();
-        assert!(err.to_string().contains("unknown node type"));
+        let outcome = engine.execute("r", "e", &wf, "/tmp").await.unwrap();
+        assert!(outcome.failed(), "an unknown node type must fail the run");
+        assert_eq!(outcome.failed_node_id.as_deref(), Some("n1"));
+        assert!(outcome.error.as_ref().unwrap().to_string().contains("unknown node type"));
     }
 
     // --- New tests for Workflow Engine v2.0 ---
@@ -464,6 +610,13 @@ mod tests {
         impl NodeExecutor for DelayedNode {
             fn kind(&self) -> &'static str {
                 self.kind
+            }
+            fn write_targets(
+                &self,
+                _ctx: &NodeContext,
+                _params: &Value,
+            ) -> Result<Vec<std::path::PathBuf>> {
+                Ok(Vec::new())
             }
             async fn execute(
                 &self,

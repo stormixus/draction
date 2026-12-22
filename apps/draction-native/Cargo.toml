@@ -8,8 +8,60 @@ name = "draction-native"
 path = "src/main.rs"
 
 [dependencies]
+# The runtime façade is the only sanctioned way into the core.
 draction-app-core = { path = "../../crates/draction-app-core" }
+# The graceful shutdown on Quit (step 5, item 4) drains active runs through
+# `draction_lifecycle::shutdown`; the runtime exposes the db and the lock path.
+draction-lifecycle = { path = "../../crates/draction-lifecycle" }
+# `Envelope` is the event bus payload type; `Settings` drives theme/accent/locale.
+draction-events = { path = "../../crates/draction-events" }
+draction-domain = { path = "../../crates/draction-domain" }
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-iced = { version = "0.14", features = ["tokio"] }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+# The event bus hands out a `tokio::sync::broadcast::Receiver`.
+tokio.workspace = true
+# `canvas` draws the round status dots and API indicator; `svg` renders the
+# sidebar nav icons ported from the React app; `image` displays the Draky
+# sprite frames; `tokio` runs the runtime bootstrap and ingest tasks on the
+# iced executor.
+iced = { version = "0.14", features = ["tokio", "canvas", "svg", "image"] }
+# The custom sprite-pinning widget implements iced's `Widget` trait, whose
+# supporting types (Tree, Tag, Layout, the image `Renderer` trait) iced does
+# not re-export; iced_core is the same crate version iced links.
+iced_core = "0.14"
+# The snapshot GIF stage encodes the animation reviews with its gif encoder.
+image = "0.25"
+# The Draky Lottie runtime (step 8-2): LottieFiles' dotlottie-rs, pinned to the
+# v0.1.62 release tag. ThorVG's CPU renderer draws into a software buffer; the
+# `ABGR8888S` colorspace gives straight-alpha RGBA, which is what iced wants.
+# Default features (software canvas, Lottie loader, expressions, fonts).
+dotlottie-rs = "=0.1.62"
+# Snapshot mode (`DRACTION_SNAPSHOT_DIR`) encodes window screenshots to PNG.
+png = "0.17"
+# The system tray icon and its menu (step 5); its re-exported `menu` module is
+# also the muda used for the macOS app menu, so one version serves both.
+tray-icon = "0.21"
+
+# The home directory for the launch-at-login LaunchAgent path.
+dirs = "6"
+
+# The overlay window's macOS platform tweaks (no shadow, join all spaces), the
+# window hide/show and the Dock reopen handler reach the raw NSWindow / app
+# delegate through the window handle. The objc2 versions match the ones winit
+# (which creates the window) already links, so the object layout agrees.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", features = ["NSWindow", "NSResponder"] }
+# `MainThreadMarker` for `NSApplication::sharedApplication`; the version is the
+# one objc2-app-kit 0.2.2 links.
+objc2-foundation = { version = "0.2.2", features = ["NSThread"] }
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+# Settings-save tests bootstrap a runtime against a throwaway directory.
+tempfile = "3"

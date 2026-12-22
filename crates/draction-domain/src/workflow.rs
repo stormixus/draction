@@ -16,9 +16,10 @@ pub struct WorkflowNode {
     pub params: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeType {
+    #[default]
     Sequential,
     Parallel,
     Conditional {
@@ -26,12 +27,6 @@ pub enum EdgeType {
         condition_op: String,
         condition_value: serde_json::Value,
     },
-}
-
-impl Default for EdgeType {
-    fn default() -> Self {
-        EdgeType::Sequential
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

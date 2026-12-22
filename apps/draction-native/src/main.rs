@@ -1,303 +1,190 @@
-use draction_app_core::{DractionRuntime, IngestResult, RuleSummary, RunSummary};
-use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Element, Fill, Size, Subscription, Task, Theme, window};
-use std::path::PathBuf;
+//! Entry point: boots the daemon, wires the update/view/subscription trio and
+//! opens the main window.
+
+mod app;
+mod app_message;
+#[cfg(test)]
+mod app_tests;
+mod app_update;
+mod app_subscription;
+mod format;
+mod i18n;
+mod keyboard;
+mod logging;
+// The overlay module carries the Draky sprite table and the animation engine.
+// The Draky and About settings previews read both (step 4-2); the overlay
+// window itself arrives in a later sub-step.
+mod overlay;
+mod platform;
+mod safety_reason;
+mod shell;
+mod snapshot;
+mod snapshot_flicker;
+mod snapshot_flicker_lottie;
+mod snapshot_gif;
+mod snapshot_seed;
+mod snapshot_shots;
+mod snapshot_sheet;
+mod theme;
+mod tray;
+mod views;
+mod widgets;
+
+use iced::{Element, Size, Task, Theme, window};
+
+use crate::app::{App, Message};
+use crate::theme::ui_font;
+
+/// Main window geometry, per the parity checklist.
+pub(crate) const WINDOW_SIZE: Size = Size::new(900.0, 640.0);
+pub(crate) const WINDOW_MIN_SIZE: Size = Size::new(720.0, 480.0);
 
 fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // The subscriber carries a reloadable filter: the `log_level` setting
+    // pushes into it through `logging::apply` once the settings load.
+    logging::init();
 
-    iced::application(boot, update, view)
-        .title(title)
+    // A daemon rather than `iced::application`: the overlay window arrives later
+    // and a daemon opens the main window itself instead of assuming one.
+    iced::daemon(boot, update, view)
+        .title("Draction")
         .theme(theme)
+        .style(style)
         .subscription(subscription)
-        .window(window::Settings {
-            size: Size::new(880.0, 620.0),
-            min_size: Some(Size::new(640.0, 420.0)),
-            level: window::Level::Normal,
-            ..window::Settings::default()
-        })
+        .default_font(ui_font())
         .run()
 }
 
-fn boot() -> (NativeApp, Task<Message>) {
-    (
-        NativeApp::default(),
-        Task::perform(
-            async {
-                DractionRuntime::bootstrap()
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            Message::Bootstrapped,
-        ),
-    )
-}
-
-fn title(state: &NativeApp) -> String {
-    if state.drop_hovering {
-        "Draction - drop to ingest".to_string()
-    } else {
-        "Draction Native".to_string()
-    }
-}
-
-fn theme(_state: &NativeApp) -> Theme {
-    Theme::TokyoNight
-}
-
-#[derive(Default)]
-struct NativeApp {
-    runtime: Option<DractionRuntime>,
-    active_tab: Tab,
-    boot_error: Option<String>,
-    status: String,
-    drop_hovering: bool,
-    busy: bool,
-    runs: Vec<RunSummary>,
-    rules: Vec<RuleSummary>,
-    last_ingested: Vec<IngestResult>,
-}
-
-#[derive(Debug, Clone)]
-enum Message {
-    Bootstrapped(Result<DractionRuntime, String>),
-    Refresh,
-    RunsLoaded(Result<Vec<RunSummary>, String>),
-    RulesLoaded(Result<Vec<RuleSummary>, String>),
-    WindowEvent(window::Event),
-    IngestFinished(Result<Vec<IngestResult>, String>),
-    TabSelected(Tab),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Runs,
-    Rules,
-}
-
-fn update(state: &mut NativeApp, message: Message) -> Task<Message> {
-    match message {
-        Message::Bootstrapped(Ok(runtime)) => {
-            state.status = format!(
-                "Ready - API http://127.0.0.1:{} - {}",
-                runtime.api_port,
-                runtime.base_dir.display()
-            );
-            state.runtime = Some(runtime);
-            refresh_all(state)
-        }
-        Message::Bootstrapped(Err(error)) => {
-            state.boot_error = Some(error.clone());
-            state.status = format!("Boot failed: {error}");
-            Task::none()
-        }
-        Message::Refresh => refresh_all(state),
-        Message::RunsLoaded(Ok(runs)) => {
-            state.runs = runs;
-            Task::none()
-        }
-        Message::RunsLoaded(Err(error)) => {
-            state.status = format!("Failed to load runs: {error}");
-            Task::none()
-        }
-        Message::RulesLoaded(Ok(rules)) => {
-            state.rules = rules;
-            Task::none()
-        }
-        Message::RulesLoaded(Err(error)) => {
-            state.status = format!("Failed to load rules: {error}");
-            Task::none()
-        }
-        Message::WindowEvent(event) => match event {
-            window::Event::FileHovered(_) => {
-                state.drop_hovering = true;
-                Task::none()
+/// Bootstrap the runtime. The main window opens once the settings load (see
+/// `SettingsLoaded` in `app_update`), so `run_minimized` can start with only
+/// the overlay and the tray.
+fn boot() -> (App, Task<Message>) {
+    let bootstrap = Task::perform(
+        async {
+            match draction_app_core::DractionRuntime::bootstrap().await {
+                Ok(runtime) => Message::Bootstrapped(Ok(runtime)),
+                // A second instance: ask the running one to show its window,
+                // then exit.
+                Err(e) if matches!(
+                    e.downcast_ref::<draction_app_core::LockError>(),
+                    Some(draction_app_core::LockError::AlreadyRunning { .. })
+                ) => match handoff_to_running_instance().await {
+                    Ok(()) => {
+                        tracing::info!("Handed over to the running instance; exiting");
+                        std::process::exit(0);
+                    }
+                    Err(he) => Message::Bootstrapped(Err(he.to_string())),
+                },
+                Err(e) => Message::Bootstrapped(Err(e.to_string())),
             }
-            window::Event::FilesHoveredLeft => {
-                state.drop_hovering = false;
-                Task::none()
-            }
-            window::Event::FileDropped(path) => {
-                state.drop_hovering = false;
-                ingest_paths(state, vec![path])
-            }
-            _ => Task::none(),
         },
-        Message::IngestFinished(Ok(results)) => {
-            state.busy = false;
-            state.status = format!("Processed {} file(s)", results.len());
-            state.last_ingested = results;
-            refresh_all(state)
-        }
-        Message::IngestFinished(Err(error)) => {
-            state.busy = false;
-            state.status = format!("Ingest failed: {error}");
-            Task::none()
-        }
-        Message::TabSelected(tab) => {
-            state.active_tab = tab;
-            Task::none()
-        }
-    }
-}
+        |message| message,
+    );
 
-fn refresh_all(state: &NativeApp) -> Task<Message> {
-    let Some(runtime) = state.runtime.clone() else {
-        return Task::none();
-    };
+    // The OS theme mode, so `"system"` resolves to light or dark at once.
+    let system_theme = iced::system::theme().map(Message::SystemTheme);
 
-    let runs_runtime = runtime.clone();
-    let rules_runtime = runtime;
+    // Decode the 64 sprite frames to RGBA on a background thread so the
+    // overlay's (and the previews') first frame finds the `from_rgba` handles
+    // ready instead of blocking on the decode.
+    std::thread::spawn(crate::overlay::sprite::warm);
 
-    Task::batch([
-        Task::perform(
-            async move { runs_runtime.list_runs(50, 0).map_err(|e| e.to_string()) },
-            Message::RunsLoaded,
-        ),
-        Task::perform(
-            async move { rules_runtime.list_rules().await.map_err(|e| e.to_string()) },
-            Message::RulesLoaded,
-        ),
-    ])
-}
+    // The tray icon and the macOS app menu need the event loop running on the
+    // main thread, so they wait for this message instead of boot.
+    let desktop_integration = Task::perform(async {}, |_| Message::DesktopIntegration);
 
-fn ingest_paths(state: &mut NativeApp, paths: Vec<PathBuf>) -> Task<Message> {
-    let Some(runtime) = state.runtime.clone() else {
-        state.status = "Runtime is not ready yet".to_string();
-        return Task::none();
-    };
-
-    state.busy = true;
-    state.status = format!("Processing {} dropped item(s)...", paths.len());
-
-    Task::perform(
-        async move { runtime.ingest_paths(paths, None).await.map_err(|e| e.to_string()) },
-        Message::IngestFinished,
+    (
+        App::default(),
+        Task::batch([bootstrap, system_theme, desktop_integration]),
     )
 }
 
-fn subscription(_state: &NativeApp) -> Subscription<Message> {
-    window::events().map(|(_id, event)| Message::WindowEvent(event))
+/// Ask the running instance — found through the lifecycle state file — to
+/// show its window. The second instance exits once the request lands.
+async fn handoff_to_running_instance() -> anyhow::Result<()> {
+    let base_dir = draction_app_core::single_instance::resolve_base_dir()?;
+    draction_app_core::single_instance::request_show_window(&base_dir).await
 }
 
-fn view(state: &NativeApp) -> Element<'_, Message> {
-    let header = row![
-        column![
-            text("Draction Native").size(28),
-            text(&state.status).size(13),
-        ]
-        .spacing(4)
-        .width(Fill),
-        button("Refresh").on_press(Message::Refresh),
-    ]
-    .spacing(16);
+fn update(state: &mut App, message: Message) -> Task<Message> {
+    app_update::update(state, message)
+}
 
-    let drop_label = if state.busy {
-        "Processing..."
-    } else if state.drop_hovering {
-        "Release to ingest"
+fn view(state: &App, window: window::Id) -> Element<'_, Message> {
+    // The overlay window draws Draky; the snapshot sheet window draws the
+    // contact sheet; the snapshot GIF window draws one animation frame; every
+    // other window draws the shell.
+    if state.overlay.borrow().window_id == Some(window) {
+        crate::overlay::view::view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.sheet_window)
+        == Some(window)
+    {
+        crate::snapshot_sheet::view()
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.anim_window)
+        == Some(window)
+    {
+        crate::snapshot::anim_view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.flicker.as_ref().and_then(|f| f.window))
+        == Some(window)
+    {
+        crate::snapshot_flicker::view(state)
+    } else if state
+        .snapshot
+        .as_ref()
+        .and_then(|run| run.flicker_lottie.as_ref().and_then(|f| f.window))
+        == Some(window)
+    {
+        crate::snapshot_flicker_lottie::view(state)
     } else {
-        "Drop files or folders here"
-    };
+        shell::view(state, state.tokens())
+    }
+}
 
-    let drop_zone = container(
-        column![
-            text(drop_label).size(24),
-            text("Rules are matched locally; workflows run in the Rust core.").size(13),
-        ]
-        .spacing(8),
+/// The theme follows the settings: `theme` picks the scheme, `accent_color`
+/// becomes the palette primary. The overlay window is transparent so the
+/// desktop shows through behind Draky.
+fn theme(state: &App, window: window::Id) -> Option<Theme> {
+    if state.overlay.borrow().window_id == Some(window) {
+        return Some(overlay_theme());
+    }
+    Some(state.tokens().iced_theme())
+}
+
+/// The overlay window's theme: a transparent background, so the window paints
+/// nothing of its own and only the sprite is visible.
+fn overlay_theme() -> Theme {
+    Theme::custom(
+        "draction-overlay",
+        iced::theme::Palette {
+            background: iced::Color::TRANSPARENT,
+            text: iced::Color::WHITE,
+            primary: iced::Color::WHITE,
+            success: iced::Color::WHITE,
+            warning: iced::Color::WHITE,
+            danger: iced::Color::WHITE,
+        },
     )
-    .padding(24)
-    .width(Fill);
-
-    let tabs = row![
-        tab_button("Runs", Tab::Runs, state.active_tab),
-        tab_button("Rules", Tab::Rules, state.active_tab),
-    ]
-    .spacing(8);
-
-    let body = match state.active_tab {
-        Tab::Runs => view_runs(state),
-        Tab::Rules => view_rules(state),
-    };
-
-    let mut content = column![header, drop_zone, tabs, body]
-        .padding(24)
-        .spacing(18);
-
-    if let Some(error) = &state.boot_error {
-        content = content.push(text(format!("Startup error: {error}")));
-    }
-
-    container(content).width(Fill).height(Fill).into()
 }
 
-fn tab_button(
-    label: &'static str,
-    tab: Tab,
-    active: Tab,
-) -> iced::widget::Button<'static, Message> {
-    let button = button(label);
-    if tab == active {
-        button
-    } else {
-        button.on_press(Message::TabSelected(tab))
+/// The window's clear colour comes from the style, so the transparent overlay
+/// theme must carry through to it.
+fn style(_state: &App, theme: &Theme) -> iced::theme::Style {
+    let palette = theme.palette();
+    iced::theme::Style {
+        background_color: palette.background,
+        text_color: palette.text,
     }
 }
 
-fn view_runs(state: &NativeApp) -> Element<'_, Message> {
-    if state.runs.is_empty() {
-        return container(text("No runs yet. Drop a matching file to create one."))
-            .padding(16)
-            .width(Fill)
-            .into();
-    }
-
-    let mut list = column![].spacing(8);
-    for run in &state.runs {
-        list = list.push(
-            container(
-                column![
-                    row![text(&run.status).size(14), text(&run.workflow_id).size(14),].spacing(12),
-                    text(format!("run {} / event {}", run.id, run.event_id)).size(12),
-                    text(format!("started {}", run.started_at)).size(12),
-                ]
-                .spacing(4),
-            )
-            .padding(12)
-            .width(Fill),
-        );
-    }
-
-    scrollable(list).height(Fill).into()
-}
-
-fn view_rules(state: &NativeApp) -> Element<'_, Message> {
-    if state.rules.is_empty() {
-        return container(text("No rules configured."))
-            .padding(16)
-            .width(Fill)
-            .into();
-    }
-
-    let mut list = column![].spacing(8);
-    for rule in &state.rules {
-        let enabled = if rule.enabled { "enabled" } else { "disabled" };
-        list = list.push(
-            container(
-                column![
-                    row![text(&rule.name).size(16), text(enabled).size(13),].spacing(12),
-                    text(format!("{} -> {}", rule.id, rule.workflow_id)).size(12),
-                ]
-                .spacing(4),
-            )
-            .padding(12)
-            .width(Fill),
-        );
-    }
-
-    scrollable(list).height(Fill).into()
+fn subscription(state: &App) -> iced::Subscription<Message> {
+    app_subscription::subscription(state)
 }

@@ -42,9 +42,36 @@ fn ffmpeg_args_for_preset(preset: &str) -> Result<Vec<&'static str>> {
     }
 }
 
+/// The output file the transcode node writes, resolved exactly as `execute`
+/// resolves it (shared with `write_targets` for the safety gate).
+fn resolve_output(ctx: &NodeContext, params: &Value) -> Result<std::path::PathBuf> {
+    let preset = params["preset"].as_str().unwrap_or("h265_1080p");
+    let src = Path::new(&ctx.work_dir);
+
+    // Determine output extension based on preset
+    let out_ext = if preset == "audio_only" { "mp3" } else { "mp4" };
+
+    // Determine output path: same path with new extension, or _transcoded.<ext> if already that extension
+    let output_path = {
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case(out_ext) {
+            let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+            let parent = src.parent().unwrap_or_else(|| Path::new("."));
+            parent.join(format!("{}_transcoded.{}", stem, out_ext))
+        } else {
+            src.with_extension(out_ext)
+        }
+    };
+    Ok(output_path)
+}
+
 #[async_trait]
 impl NodeExecutor for TranscodeNode {
     fn kind(&self) -> &'static str { "transcode" }
+
+    fn write_targets(&self, ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(vec![resolve_output(ctx, params)?])
+    }
 
     async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
         // Check ffmpeg is available
@@ -63,20 +90,7 @@ impl NodeExecutor for TranscodeNode {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));
         }
 
-        // Determine output extension based on preset
-        let out_ext = if preset == "audio_only" { "mp3" } else { "mp4" };
-
-        // Determine output path: same path with new extension, or _transcoded.<ext> if already that extension
-        let output_path = {
-            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if ext.eq_ignore_ascii_case(out_ext) {
-                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
-                let parent = src.parent().unwrap_or_else(|| Path::new("."));
-                parent.join(format!("{}_transcoded.{}", stem, out_ext))
-            } else {
-                src.with_extension(out_ext)
-            }
-        };
+        let output_path = resolve_output(ctx, &params)?;
 
         let output_str = output_path.to_string_lossy().into_owned();
         let codec_args = ffmpeg_args_for_preset(preset)?;

@@ -8,7 +8,6 @@ draction-domain = { path = "../draction-domain" }
 draction-db = { path = "../draction-db" }
 draction-events = { path = "../draction-events" }
 draction-inbox = { path = "../draction-inbox" }
-draction-engine = { path = "../draction-engine" }
 axum = { workspace = true, features = ["ws"] }
 tower-http.workspace = true
 tokio.workspace = true
@@ -16,7 +15,6 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
-chrono.workspace = true
 uuid.workspace = true
 rusqlite.workspace = true
 rand = "0.9"
@@ -25,3 +23,5 @@ notify = { version = "6", features = ["macos_kqueue"] }
 [dev-dependencies]
 tempfile = "3"
 reqwest = { version = "0.12", features = ["json"] }
+# `ServiceExt::oneshot` drives the router in handler tests.
+tower = { version = "0.5", features = ["util"] }

@@ -1,4 +1,5 @@
 use crate::node_registry::{Artifact, NodeContext, NodeExecutor, NodeOutput};
+use crate::executors::file_idempotency::same_content_in_dir;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Local;
@@ -7,33 +8,78 @@ use std::path::Path;
 
 pub struct RenameNode;
 
+/// The path the rename node renames the source file to, resolved exactly as
+/// `execute` resolves it (shared with `write_targets` for the safety gate).
+fn resolve_dest(ctx: &NodeContext, params: &Value) -> Result<std::path::PathBuf> {
+    let pattern = params["pattern"].as_str().unwrap_or("{name}.{ext}");
+
+    let src = Path::new(&ctx.work_dir);
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let date = Local::now().format("%Y-%m-%d").to_string();
+
+    let new_name = pattern
+        .replace("{name}", stem)
+        .replace("{ext}", ext)
+        .replace("{date}", &date);
+
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(&new_name))
+}
+
 #[async_trait]
 impl NodeExecutor for RenameNode {
     fn kind(&self) -> &'static str { "rename" }
 
-    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
-        let pattern = params["pattern"].as_str().unwrap_or("{name}.{ext}");
+    fn write_targets(&self, ctx: &NodeContext, params: &Value) -> Result<Vec<std::path::PathBuf>> {
+        Ok(vec![resolve_dest(ctx, params)?])
+    }
 
+    async fn execute(&self, ctx: &NodeContext, params: Value) -> Result<NodeOutput> {
         let src = Path::new(&ctx.work_dir);
         if !src.exists() {
             return Err(anyhow::anyhow!("source file not found: {}", ctx.work_dir));
         }
 
-        let stem = src.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let ext = src.extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let date = Local::now().format("%Y-%m-%d").to_string();
+        let dest = resolve_dest(ctx, &params)?;
 
-        let new_name = pattern
-            .replace("{name}", stem)
-            .replace("{ext}", ext)
-            .replace("{date}", &date);
+        // Renaming onto the same path is a no-op; keep the file where it is.
+        if dest == src {
+            return Ok(NodeOutput {
+                artifacts: vec![Artifact {
+                    kind: "file".into(),
+                    path: Some(dest.to_string_lossy().into()),
+                    url: None,
+                }],
+            });
+        }
 
-        let parent = src.parent().unwrap_or_else(|| Path::new("."));
-        let dest = parent.join(&new_name);
+        // Idempotent retry: when the destination already holds a file with the
+        // same content (sha256), the rename already happened on a previous
+        // attempt — report the existing destination instead of renaming again.
+        if let Some(existing) = same_content_in_dir(src, dest.parent().unwrap_or(Path::new("."))).await?
+            && existing != src
+        {
+            tracing::info!(
+                src = %ctx.work_dir,
+                dest = %existing.display(),
+                "file already at rename target (idempotent rename)"
+            );
+            return Ok(NodeOutput {
+                artifacts: vec![Artifact {
+                    kind: "file".into(),
+                    path: Some(existing.to_string_lossy().into()),
+                    url: None,
+                }],
+            });
+        }
+
+        // Never clobber an existing file: reserve a free name atomically, the
+        // same way the move and copy nodes do.
+        let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = dest.file_name().unwrap_or_default().to_string_lossy();
+        let dest = draction_inbox::ingest::free_name::reserve(parent, &file_name, &[])
+            .map_err(|e| anyhow::anyhow!("rename node: cannot reserve destination: {e}"))?;
 
         tokio::fs::rename(src, &dest).await?;
 
