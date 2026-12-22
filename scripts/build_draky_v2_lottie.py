@@ -136,8 +136,8 @@ def apply_tracks(layers, P):
     set_group_o(3, "open_mouth", poses.MOUTH_OPEN_O)
     set_ks(4, o=poses.PUFF_O, s=poses.PUFF_S)
     set_p(4, poses.PUFF_P)
-    set_ks(5, r=fail.FAIL_ARM_L_R)
-    set_ks(6, r=fail.FAIL_ARM_R_R)
+    set_ks(5, r=poses.ARM_L_R)
+    set_ks(6, r=poses.ARM_R_R)
     set_ks(7, r=poses.BROW_L_R)
     set_ks(8, r=[(f, -v) for f, v in poses.BROW_L_R])
     set_ks(9, r=poses.HEAD_R)
@@ -145,7 +145,9 @@ def apply_tracks(layers, P):
     set_ks(12, r=poses.WING_L_R)
     set_ks(13, r=[(f, -v) for f, v in poses.WING_L_R])
     set_ks(14, r=poses.TAIL_R)
+    set_p(15, poses.FEET_P)
     set_ks(17, s=[(f, [100, v]) for f, v in poses.BODY_S])
+    set_p(17, poses.BODY_P)
 
 
 def main():
