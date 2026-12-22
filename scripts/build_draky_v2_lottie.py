@@ -33,6 +33,8 @@ def build():
     lash_sleep = get_lash_sleep()
 
     open_mouth = get_open_mouth()
+    frown_mouth = fail.FAIL_FROWN_MOUTH
+    sweat_drop = fail.FAIL_SWEAT_DROP
 
     # Teal torso underlay: smooth closed blob from neck to hips under belly
     # and arms so no gap opens when a limb moves away from the body. The
@@ -72,6 +74,7 @@ def build():
         "belly": pivot((2466, 2920)), "arm_left": pivot((1900, 2300)),
         "arm_right": pivot((2900, 2600)), "body": (256.0, 485.0),
         "puff": pivot((3150, 1750)),
+        "sweat": (380.0, 200.0),
     }
     layers = [
         layer(1, "eyes_left", 9, P["eyes_left"], [
@@ -84,8 +87,10 @@ def build():
             lash_group("lash_sleep", lash_sleep, None)]),
         layer(3, "mouth", 9, P["mouth"], [
             group("smile", part_groups("mouth", parsed, by_part)),
-            open_mouth]),
+            open_mouth,
+            frown_mouth]),
         layer(4, "puff", 9, P["puff"], puff_items),
+        layer(18, "sweat", 9, (380.0, 200.0), [sweat_drop]),
         layer(5, "arm_left", 17, P["arm_left"], part_groups("arm_left", parsed, by_part)),
         layer(6, "arm_right", 17, P["arm_right"], part_groups("arm_right", parsed, by_part)),
         layer(7, "brow_left", 9, P["brow_left"], part_groups("brow_left", parsed, by_part)),
@@ -102,7 +107,7 @@ def build():
               part_groups("body", parsed, by_part) + [neck_wedge, torso]),
     ]
     for lay in layers:
-        parent = {1: 9, 2: 9, 3: 9, 4: 9, 7: 9, 8: 9, 10: 9, 11: 9}.get(lay["ind"])
+        parent = {1: 9, 2: 9, 3: 9, 4: 9, 7: 9, 8: 9, 10: 9, 11: 9, 18: 9}.get(lay["ind"])
         if parent:
             lay["parent"] = parent
         elif lay["ind"] not in (9, 17):
@@ -132,14 +137,21 @@ def apply_tracks(layers, P):
         set_group_o(ind, "open", poses.EYE_OPEN_O)
         set_group_o(ind, "lash_happy", poses.LASH_HAPPY_O)
         set_group_o(ind, "lash_sleep", poses.LASH_SLEEP_O)
+    # Eye position: shift down 4px during fail to look down
+    set_p(1, fail.FAIL_EYES_L_P_TRACK)
+    set_p(2, fail.FAIL_EYES_R_P_TRACK)
     set_group_o(3, "smile", poses.SMILE_O)
     set_group_o(3, "open_mouth", poses.MOUTH_OPEN_O)
+    set_group_o(3, "frown_mouth", fail.FAIL_FROWN_O)
     set_ks(4, o=poses.PUFF_O, s=poses.PUFF_S)
     set_p(4, poses.PUFF_P)
     set_ks(5, r=poses.ARM_L_R)
     set_ks(6, r=poses.ARM_R_R)
     set_ks(7, r=poses.BROW_L_R)
     set_ks(8, r=[(f, -v) for f, v in poses.BROW_L_R])
+    # Brow position: raise inner ends during fail
+    set_p(7, fail.FAIL_BROW_L_P)
+    set_p(8, fail.FAIL_BROW_R_P)
     set_ks(9, r=poses.HEAD_R)
     set_p(9, poses.HEAD_P)
     set_ks(12, r=poses.WING_L_R)
@@ -148,6 +160,9 @@ def apply_tracks(layers, P):
     set_p(15, poses.FEET_P)
     set_ks(17, s=[(f, [100, v]) for f, v in poses.BODY_S])
     set_p(17, poses.BODY_P)
+    # Sweat drop tracks
+    set_p(18, fail.FAIL_SWEAT_P_TRACK)
+    set_ks(18, o=fail.FAIL_SWEAT_O_TRACK)
 
 
 def main():

@@ -12,6 +12,7 @@ Fail expression (564-654, 90 frames): worried/upset like draky-v2-fail.png.
 This module overrides poses arrays at import time to inject fail-specific tracks.
 """
 from draky_v2 import poses
+from draky_v2.common import group, sh, fill, stroke, ellipse, COLORS, single_cubic_path
 
 
 def _override_fail_window(base_track, fail_start, fail_end, fail_values):
@@ -48,15 +49,16 @@ FAIL_END = 654
 # Lash sleep: hidden during fail (already 0 in poses.LASH_SLEEP_O)
 # These don't need override; poses arrays are already correct for fail window.
 
-# Body: slumped posture (scale Y down to drop shoulders 3-6px)
-# Current poses.BODY_S has (584, 98), (614, 98) in fail window - already slumped
-# No override needed; poses already has slumped values.
+# Body: slumped posture — base poses.BODY_S already has (584, 98), (614, 98)
+# in the fail window: 2% Y-scale around pivot (256, 485) drops the torso top
+# (y~248) by ~4.7 px and the arm attach points by ~4 px — inside the
+# required 3-6 px. No override needed.
 
-# Head: small worried shake (±6 degrees, 3 cycles, 12-frame spacing)
-# Current poses.HEAD_R has (574, 4), (584, -4), etc. - increase to ±6, 3 cycles
+# Head: small worried shake (±5 degrees, 3 cycles, 20-frame spacing)
+# 3 cycles: 574, 598, 622 (peak), with valleys at 586, 610, 634
 FAIL_HEAD_R_VALUES = [
-    (564, 0), (574, 6), (586, -6), (598, 6), (610, -6),
-    (622, 6), (634, -6), (644, 0), (653, 0)
+    (564, 0), (574, 5), (586, -5), (598, 5), (610, -5),
+    (622, 5), (634, -5), (644, 0), (653, 0)
 ]
 poses.HEAD_R = _override_fail_window(poses.HEAD_R, FAIL_START, FAIL_END, FAIL_HEAD_R_VALUES)
 
@@ -71,34 +73,103 @@ FAIL_HEAD_P_VALUES = [
 poses.HEAD_P = _override_fail_window(poses.HEAD_P, FAIL_START, FAIL_END, FAIL_HEAD_P_VALUES)
 
 # Brows: raised at inner ends (worry expression)
-# Current poses.BROW_L_R has (584, -12), (614, -12) but measurement shows
-# brow_left inner end goes DOWN (-12 rotates wrong way for left brow).
-# brow_right (mirrored +12) inner goes UP correctly.
-# Try +6 so brow_left inner rises; brow_right gets -6 (may need separate fix).
+# Left brow (pivot at 2084, 1000): inner end is to the RIGHT of pivot.
+# Right brow (pivot at 2866, 1000): inner end is to the LEFT of pivot.
+# Need inner ends raised >= 6px compared to idle.
+# Rotation alone is not enough; we need position offset as well.
+# Strategy: rotate -15° for left (raises inner slightly), then add position track.
 FAIL_BROW_L_R_VALUES = [
-    (564, 0), (574, 6), (586, 6), (598, 6), (610, 6),
-    (622, 6), (634, 6), (644, 3), (653, 0)
+    (564, 0), (574, -15), (586, -15), (598, -15), (610, -15),
+    (622, -15), (634, -15), (644, -8), (653, 0)
 ]
 poses.BROW_L_R = _override_fail_window(poses.BROW_L_R, FAIL_START, FAIL_END, FAIL_BROW_L_R_VALUES)
+# Brow position: move up 8px during fail to raise inner ends
+# Left brow moves up 8px, right brow also up 8px (symmetric)
+FAIL_BROW_L_P = [(0, [0, 0]), (564, [0, 0]), (574, [0, -8]), (634, [0, -8]), (644, [0, -4]), (653, [0, 0]), (1207, [0, 0])]
+FAIL_BROW_R_P = [(0, [0, 0]), (564, [0, 0]), (574, [0, -8]), (634, [0, -8]), (644, [0, -4]), (653, [0, 0]), (1207, [0, 0])]
+
+# Eyes: shift down 5 px during fail to look down (pupils should move, not whole eye)
+# Actually, in this rig the whole eye layer moves; we need 3-6px down.
+# Using 5px to be in the middle of the range.
+FAIL_EYES_L_P = [(0, [0, 0]), (564, [0, 0]), (574, [0, 5]), (634, [0, 5]), (644, [0, 2]), (653, [0, 0]), (1207, [0, 0])]
+FAIL_EYES_R_P = [(0, [0, 0]), (564, [0, 0]), (574, [0, 5]), (634, [0, 5]), (644, [0, 2]), (653, [0, 0]), (1207, [0, 0])]
 
 # Mouth: open mouth hidden during fail
 # Current poses.MOUTH_OPEN_O has (548, 0) - already hidden during fail
 # No override needed.
 
-# Smile: hidden during fail (no smiling)
-# Current poses.SMILE_O has (548, 100) - VISIBLE during fail (BUG!)
-# Need to hide smile during fail window, return to 100 at 563 and 654
+# Smile: hidden during the fail expression, visible at the marker edges so
+# the one-shot starts and ends exactly at the idle pose (check_draky_lottie
+# requires start == end == idle for one-shots).
 FAIL_SMILE_O_VALUES = [
-    (563, 100), (564, 0), (653, 0), (654, 100)
+    (564, 100), (572, 0), (644, 0), (653, 100)
 ]
 poses.SMILE_O = _override_fail_window(poses.SMILE_O, FAIL_START, FAIL_END, FAIL_SMILE_O_VALUES)
 
-# Arms: slight movement during shake, return to idle
-# These are used directly by build script (fail.FAIL_ARM_L_R, fail.FAIL_ARM_R_R)
-FAIL_ARM_L_R = [(0, 0), (563, 0), (564, 0), (574, 5), (584, -5),
-                (594, 5), (604, -5), (614, 5), (624, -5), (634, 5),
-                (644, 0), (654, 0), (655, 0), (1207, 0)]
+# Arms: slight movement during shake, return to idle at frame 653
+# Override poses.ARM_L_R and ARM_R_R for the fail window
+FAIL_ARM_L_R_VALUES = [
+    (564, 0), (574, 5), (586, -5), (598, 5), (610, -5),
+    (622, 5), (634, -5), (644, 0), (653, 0)
+]
+FAIL_ARM_R_R_VALUES = [
+    (564, 0), (574, -5), (586, 5), (598, -5), (610, 5),
+    (622, -5), (634, 5), (644, 0), (653, 0)
+]
+poses.ARM_L_R = _override_fail_window(poses.ARM_L_R, FAIL_START, FAIL_END, FAIL_ARM_L_R_VALUES)
+poses.ARM_R_R = _override_fail_window(poses.ARM_R_R, FAIL_START, FAIL_END, FAIL_ARM_R_R_VALUES)
 
-FAIL_ARM_R_R = [(0, 0), (563, 0), (564, 0), (574, -5), (584, 5),
-                (594, -5), (604, 5), (614, -5), (624, 5), (634, -5),
-                (644, 0), (654, 0), (655, 0), (1207, 0)]
+# Worried mouth: small frown (middle higher than corners)
+# The smile group is hidden during fail, so we add a new frown group
+def get_frown_mouth():
+    """Worried frown: short curve with middle raised above corners."""
+    # Frown shape in canvas units: corners at y=240, middle at y=234 (middle is 6px higher)
+    # Use 4 points: start, control1, control2, end
+    # Left corner (318, 240), curve up to middle (328, 234), curve down to right (338, 240)
+    frown_pts = [(318, 240), (323, 234), (333, 234), (338, 240)]
+    return group("frown_mouth", [
+        sh(single_cubic_path(frown_pts, True), "frown_line"),
+        stroke(COLORS["ink"], 3.0)
+    ])
+
+# Sweat drop: appears beside head at frame 574, slides down 15px, fades out
+# Position track values are offsets; build script will use set_p to add pivot.
+# Moved to (380, 200) to be clearly beside the head and visible.
+# Slide from [0,0] to [0,15] over the fail window.
+SWEAT_P = [
+    (0, [0, 0]), (564, [0, 0]), (574, [0, 0]), (586, [0, 7]),
+    (614, [0, 15]), (634, [0, 15]), (644, [0, 15]), (653, [0, 0]), (1207, [0, 0])
+]
+SWEAT_O = [
+    (0, 0), (564, 0), (574, 100), (614, 100), (634, 60), (644, 0),
+    (653, 0), (1207, 0)
+]
+
+def get_sweat_drop():
+    """Light blue sweat drop with white highlight and dark outline."""
+    # Drop shape: teardrop, ~18x26 px, at (380, 200) in world space (beside head)
+    # Use ellipse for simplicity (close enough to a drop)
+    # Light blue: #87CEEB (sky blue) - RGB only, no alpha
+    light_blue = [0.527, 0.808, 0.921]
+    return group("sweat_drop", [
+        ellipse(380, 200, 18, 26, "sweat_body"),
+        fill(light_blue),
+        stroke(COLORS["ink"], 2.0),
+        # White highlight on upper left
+        ellipse(376, 196, 6, 8, "sweat_highlight"),
+        fill(COLORS["white"])
+    ])
+
+# Add these to poses for the build script to use
+FAIL_FROWN_MOUTH = get_frown_mouth()
+FAIL_SWEAT_DROP = get_sweat_drop()
+FAIL_EYES_L_P_TRACK = FAIL_EYES_L_P
+FAIL_EYES_R_P_TRACK = FAIL_EYES_R_P
+FAIL_SWEAT_P_TRACK = SWEAT_P
+FAIL_SWEAT_O_TRACK = SWEAT_O
+
+# Frown mouth opacity: visible only during the fail expression (572-644);
+# 0 at the marker edges (564, 653) so the one-shot matches idle at start/end.
+FAIL_FROWN_O = [
+    (0, 0), (564, 0), (572, 100), (644, 100), (653, 0), (1207, 0)
+]

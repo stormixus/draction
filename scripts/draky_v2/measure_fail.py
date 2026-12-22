@@ -290,13 +290,136 @@ def measure_fail():
     # Check if sweat is in mouth layer or separate layer
     sweat_layer = by_name.get("sweat")
     if sweat_layer:
-        print(f"  Found separate sweat layer")
+        print(f"  Found separate sweat layer (ind={sweat_layer['ind']})")
         for frame in frames:
             sweat_o = interp_value(sweat_layer.get("ks", {}).get("o"), frame)
             sweat_p = interp_value(sweat_layer.get("ks", {}).get("p"), frame)
             print(f"    Frame {frame}: opacity={sweat_o}, position={sweat_p}")
     else:
-        print(f"  No separate sweat layer found (may be in mouth or not implemented)")
+        print(f"  No separate sweat layer found")
+    
+    # Measure frown mouth opacity
+    print("\n" + "=" * 90)
+    print("FROWN MOUTH:")
+    mouth_layer = by_name.get("mouth")
+    if mouth_layer:
+        frown_o = get_group_opacity(mouth_layer, "frown_mouth", frames[1])
+        print(f"  Frown mouth opacity at frame {frames[1]}: {frown_o}")
+        
+        # Measure frown geometry: middle vs corners
+        # Find the frown_mouth group and get its path vertices
+        def find_frown_verts(shapes):
+            for item in shapes:
+                if item.get("ty") == "gr" and item.get("nm") == "frown_mouth":
+                    for it in item.get("it", []):
+                        if it.get("ty") == "sh":
+                            k = it.get("ks", {}).get("k")
+                            if isinstance(k, dict):
+                                return k.get("v", [])
+                if item.get("ty") == "gr":
+                    found = find_frown_verts(item.get("it", []))
+                    if found:
+                        return found
+            return []
+        
+        frown_verts = find_frown_verts(mouth_layer.get("shapes", []))
+        if frown_verts and len(frown_verts) >= 2:
+            # The frown is one open cubic: v=[A,B], o[0]=C1-A, i[1]=C2-B.
+            # Reconstruct control points and sample the curve to find the
+            # true highest (min y) point and the midpoint.
+            def find_frown_path(shapes):
+                for item in shapes:
+                    if item.get("ty") == "gr" and item.get("nm") == "frown_mouth":
+                        for it in item.get("it", []):
+                            if it.get("ty") == "sh":
+                                return it.get("ks", {}).get("k", {})
+                    if item.get("ty") == "gr":
+                        found = find_frown_path(item.get("it", []))
+                        if found:
+                            return found
+                return {}
+
+            fp = find_frown_path(mouth_layer.get("shapes", []))
+            fv = fp.get("v", [])
+            fo = fp.get("o", [[0, 0], [0, 0]])
+            fi = fp.get("i", [[0, 0], [0, 0]])
+            if len(fv) >= 2:
+                A = fv[0]
+                B = fv[-1]
+                C1 = (A[0] + fo[0][0], A[1] + fo[0][1])
+                C2 = (B[0] + fi[-1][0], B[1] + fi[-1][1])
+
+                def bez(t):
+                    mt = 1 - t
+                    x = mt**3*A[0] + 3*mt**2*t*C1[0] + 3*mt*t**2*C2[0] + t**3*B[0]
+                    y = mt**3*A[1] + 3*mt**2*t*C1[1] + 3*mt*t**2*C2[1] + t**3*B[1]
+                    return (x, y)
+
+                # Sample the curve; find highest (min y) point and midpoint
+                samples = [bez(t / 20.0) for t in range(21)]
+                highest_local = min(samples, key=lambda p: p[1])
+                mid_local = bez(0.5)
+
+                left_world = compute_world_position(mouth_layer["ind"], A, frames[1], layers)
+                right_world = compute_world_position(mouth_layer["ind"], B, frames[1], layers)
+                mid_world = compute_world_position(mouth_layer["ind"], mid_local, frames[1], layers)
+                highest_world = compute_world_position(mouth_layer["ind"], highest_local, frames[1], layers)
+                lowest_world = compute_world_position(mouth_layer["ind"], max(samples, key=lambda p: p[1]), frames[1], layers)
+
+                print(f"  Frown curve at frame {frames[1]} (world space):")
+                print(f"    Left corner (start):  ({left_world[0]:6.1f}, {left_world[1]:6.1f})")
+                print(f"    Right corner (end):   ({right_world[0]:6.1f}, {right_world[1]:6.1f})")
+                print(f"    Midpoint (t=0.5):     ({mid_world[0]:6.1f}, {mid_world[1]:6.1f})")
+                print(f"    Highest point (min y): ({highest_world[0]:6.1f}, {highest_world[1]:6.1f})")
+                print(f"    Lowest point (max y):  ({lowest_world[0]:6.1f}, {lowest_world[1]:6.1f})")
+                frown_ok = mid_world[1] < left_world[1] and mid_world[1] < right_world[1]
+                print(f"    Frown (middle higher than both corners)? {frown_ok}")
+    
+    # Measure eye position (pupil shift)
+    print("\n" + "=" * 90)
+    print("EYE POSITION (pupil shift):")
+    for eye_name in ["eyes_left", "eyes_right"]:
+        eye_layer = by_name.get(eye_name)
+        if eye_layer:
+            print(f"\n  {eye_name}:")
+            for frame in frames:
+                pos = get_layer_transform(eye_layer, frame)["pos"]
+                print(f"    Frame {frame}: position=({pos[0]:6.1f}, {pos[1]:6.1f})")
+    
+    # Measure head rotation (shake)
+    print("\n" + "=" * 90)
+    print("HEAD SHAKE:")
+    head_layer = by_name.get("head")
+    if head_layer:
+        r_track = head_layer.get("ks", {}).get("r", {})
+        if r_track.get("a") == 1:
+            kfs = r_track.get("k", [])
+            # Count keyframes in fail window and extract amplitudes
+            fail_kfs = [(kf["t"], kf["s"]) for kf in kfs if tm <= kf["t"] < tm + dr]
+            if fail_kfs:
+                amplitudes = [abs(v) for t, v in fail_kfs if v != 0]
+                max_amp = max(amplitudes) if amplitudes else 0
+                # Count peaks (sign changes)
+                signs = [1 if v > 0 else -1 for t, v in fail_kfs if v != 0]
+                peaks = sum(1 for i in range(1, len(signs)) if signs[i] != signs[i-1]) + 1
+                cycles = peaks / 2 if peaks > 0 else 0
+                print(f"  Max amplitude: {max_amp:.1f}°")
+                print(f"  Estimated cycles: {cycles:.1f}")
+                print(f"  Keyframes in window: {len(fail_kfs)}")
+    
+    # Measure body scale (shoulder drop)
+    print("\n" + "=" * 90)
+    print("BODY SCALE (shoulder drop):")
+    body_layer = by_name.get("body")
+    if body_layer:
+        for frame in frames:
+            scale = get_layer_transform(body_layer, frame)["scale"]
+            drop_pct = 100 - scale[1] * 100
+            # Approximate shoulder drop: body pivot at y=485, torso top at y~248
+            # Distance from pivot to torso top: 485 - 248 = 237 px
+            # Drop = 237 * (drop_pct / 100)
+            shoulder_drop = 237 * (drop_pct / 100)
+            print(f"  Frame {frame}: Y scale={scale[1]*100:.1f}%, drop={drop_pct:.1f}%, shoulder drop≈{shoulder_drop:.1f}px")
 
 
 if __name__ == "__main__":
