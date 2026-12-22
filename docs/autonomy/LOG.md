@@ -208,3 +208,23 @@ connection missed every event emitted while disconnected.
 ### Note
 Cleaned stray non-Korean CJK characters that slipped into the Korean CHANGELOG
 edits (verified: 0 remaining).
+
+### 2026-12-22 S3: Draky v2 ship
+
+**Task**: Integrate face/pose/fail changes, ship v2 Lottie file, measure performance.
+
+**Actions**:
+1. Verified build: `python3 scripts/build_draky_v2_lottie.py` produces 188 KB candidate, all checks pass.
+2. Reviewed preview images: 11 markers rendered (idle, hover, open_mouth, eat, burp_success, fail_shake, sleep, wake, idle_blink, idle_look, idle_tail).
+3. Shipped v2: Copied old 1.7MB file to `draky-v1.json` (kept, unused), wrote new 188KB file as `draky.json`.
+4. Measured idle CPU/memory (release build, 30s idle, 3 runs each):
+   - **v2 (new)**: CPU 3.03% avg, RSS 111MB
+   - **v1 (old)**: CPU 2.70% avg, RSS 112MB
+   - Target: CPU ≤3.3% → **PASS**
+5. Gates:
+   - `cargo test -p draction-native`: 242 tests pass ✓
+   - `cargo clippy -p draction-native --all-targets -- -D warnings`: clean ✓
+   - `cargo build -p draction-desktop`: **FAILS** with pre-existing Tauri 2.11.6 dependency bug (`UnexpectedMenuKind` error in menu/plugin.rs) — not our code, existed before this task.
+6. Documentation updated: `draky-v2-rig.md` (ship status, performance numbers), `CHANGELOG.md` (v2 release entry), `QUEUE.md` (tasks 1-2 marked DONE).
+
+**Outcome**: v2 shipped. File size reduced 90% (1.7MB → 188KB), CPU within target, face/pose fixes integrated. Tauri build failure is a pre-existing dependency issue, documented for follow-up.

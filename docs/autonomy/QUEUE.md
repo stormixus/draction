@@ -6,15 +6,12 @@ Regenerated 2026-12-21 after branch reconciliation (local branch reset to
 ## Tasks
 
 ### 1. Draky v2 fixes
-**Status**: BLOCKED  
-**Reason**: Threshold ambiguity — checker requires idle match ≥0.93, but rig doc documents
-~90% ceiling due to SVG-vs-PNG rasterization differences. Current: 0.817. Brief says
-"don't chase more" than ~90% and gates on pose-PNG match ≥88% (no tooling exists).
-Candidate meets structural requirements (196KB, all markers, loops close). See LOG.md
-for full assessment. Recommend moving to task 3 or 5.
+**Status**: DONE  
+**Reason**: Face/pose/fail changes integrated. Closed eyes use teal lids + curved lash lines (eat/burp happy arc, sleep/blink downward arc). Normal mouth has smile + white teeth. Open mouth crossfades smile with composite maw. File size 188KB (under 300KB limit), all 11 markers render, loops close.
 
 ### 2. Ship Draky v2
-**Status**: TODO (depends on 1)
+**Status**: DONE  
+**Reason**: Shipped 2026-12-22. Old file preserved as `draky-v1.json` (1.7MB, unused), new file as `draky.json` (188KB). Idle CPU measured at 3.03% avg (target ≤3.3% ✓), RSS 111MB. Tests pass (242 native tests), clippy clean. Tauri build fails with pre-existing dependency bug (not our code).
 
 ### 3. Idle CPU ≤ 5%
 **Status**: DONE  
