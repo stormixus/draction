@@ -23,6 +23,7 @@ from draky_v2.common import (SVG_PATH, OUT_PATH, FPS, COLORS, parse_svg,
 from draky_v2.face import (get_lash_happy, get_lash_sleep, lash_group, get_open_mouth)
 from draky_v2.markers import MARKERS
 from draky_v2 import poses
+from draky_v2 import fail
 
 
 def build():
@@ -135,8 +136,8 @@ def apply_tracks(layers, P):
     set_group_o(3, "open_mouth", poses.MOUTH_OPEN_O)
     set_ks(4, o=poses.PUFF_O, s=poses.PUFF_S)
     set_p(4, poses.PUFF_P)
-    set_ks(5, r=poses.ARM_L_R)
-    set_ks(6, r=poses.ARM_R_R)
+    set_ks(5, r=fail.FAIL_ARM_L_R)
+    set_ks(6, r=fail.FAIL_ARM_R_R)
     set_ks(7, r=poses.BROW_L_R)
     set_ks(8, r=[(f, -v) for f, v in poses.BROW_L_R])
     set_ks(9, r=poses.HEAD_R)
