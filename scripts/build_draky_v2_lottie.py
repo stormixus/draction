@@ -163,6 +163,7 @@ def apply_tracks(layers, P):
     set_ks(12, r=poses.WING_L_R)
     set_ks(13, r=[(f, -v) for f, v in poses.WING_L_R])
     set_ks(14, r=poses.TAIL_R)
+    set_p(14, poses.TAIL_P)
     set_p(15, poses.FEET_P)
     set_ks(17, s=[(f, [100, v]) for f, v in poses.BODY_S])
     set_p(17, poses.BODY_P)

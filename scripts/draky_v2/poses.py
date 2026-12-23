@@ -113,3 +113,7 @@ PUFF_P = [(0, [0, 0]), (456, [0, 0]), (480, [2, -2]), (544, [6, -4]),
 
 BROW_L_R = [(0, 0), (564, 0), (584, -12), (614, -12), (634, 0), (654, 0),
             (1207, 0)]
+# Tail offset: in the sitting sleep pose the body is lower and narrower, so
+# the tail base is pulled in toward the hip to stay joined to the body.
+TAIL_P = [(0, [0, 0]), (653, [0, 0]), (654, [25, -12]), (983, [25, -12]),
+          (984, [0, 0]), (1207, [0, 0])]
