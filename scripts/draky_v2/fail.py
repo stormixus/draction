@@ -77,10 +77,10 @@ poses.HEAD_P = _override_fail_window(poses.HEAD_P, FAIL_START, FAIL_END, FAIL_HE
 # Right brow (pivot at 2866, 1000): inner end is to the LEFT of pivot.
 # Need inner ends raised >= 6px compared to idle.
 # Rotation alone is not enough; we need position offset as well.
-# Strategy: rotate -15° for left (raises inner slightly), then add position track.
+# Strategy: rotate -22° for left (raises inner more), then add position track.
 FAIL_BROW_L_R_VALUES = [
-    (564, 0), (574, -15), (586, -15), (598, -15), (610, -15),
-    (622, -15), (634, -15), (644, -8), (653, 0)
+    (564, 0), (574, -22), (586, -22), (598, -22), (610, -22),
+    (622, -22), (634, -22), (644, -10), (653, 0)
 ]
 poses.BROW_L_R = _override_fail_window(poses.BROW_L_R, FAIL_START, FAIL_END, FAIL_BROW_L_R_VALUES)
 # Brow position: move up 8px during fail to raise inner ends
@@ -134,8 +134,11 @@ def get_frown_mouth():
 
 # Sweat drop: appears beside head at frame 574, slides down 15px, fades out
 # Position track values are offsets; build script will use set_p to add pivot.
-# Moved to (380, 200) to be clearly beside the head and visible.
-# Slide from [0,0] to [0,15] over the fail window.
+# Positioned at (400, 128): head outline right edge is ~371 at y=128 and ~377
+# at y=136, so the drop (15 px wide, left edge 392.5) stays outside the face
+# outline even at the worst head-shake frame (-5 deg + 15 px slide puts its
+# left edge at ~380). Upper right, beside the head, clear of the horns (max
+# x 373). Slide from [0,0] to [0,15] over the fail window.
 SWEAT_P = [
     (0, [0, 0]), (564, [0, 0]), (574, [0, 0]), (586, [0, 7]),
     (614, [0, 15]), (634, [0, 15]), (644, [0, 15]), (653, [0, 0]), (1207, [0, 0])
@@ -147,17 +150,22 @@ SWEAT_O = [
 
 def get_sweat_drop():
     """Light blue sweat drop with white highlight and dark outline."""
-    # Drop shape: teardrop, ~18x26 px, at (380, 200) in world space (beside head)
-    # Use ellipse for simplicity (close enough to a drop)
-    # Light blue: #87CEEB (sky blue) - RGB only, no alpha
-    light_blue = [0.527, 0.808, 0.921]
+    # Drop shape: teardrop, ~15x20 px, positioned beside the head (upper right, outside face outline)
+    # Head right edge at y~130 is around x=375, so place sweat at x=395 to be clearly beside the head
+    # Light blue: rgb(140, 200, 240) as required
+    light_blue = (140, 200, 240)
     return group("sweat_drop", [
-        ellipse(380, 200, 18, 26, "sweat_body"),
-        fill(light_blue),
-        stroke(COLORS["ink"], 2.0),
-        # White highlight on upper left
-        ellipse(376, 196, 6, 8, "sweat_highlight"),
-        fill(COLORS["white"])
+        # Body: light blue fill with dark outline
+        group("sweat_body", [
+            ellipse(400, 128, 15, 20, "sweat_body"),
+            fill(light_blue),
+            stroke(COLORS["ink"], 1.5)
+        ]),
+        # White highlight on upper left (smaller, inside the body)
+        group("sweat_highlight", [
+            ellipse(396, 124, 5, 7, "sweat_highlight"),
+            fill(COLORS["white"])
+        ])
     ])
 
 # Add these to poses for the build script to use
