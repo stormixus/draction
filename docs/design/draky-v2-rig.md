@@ -1,8 +1,9 @@
-# Draky v2 리깅 노트 (후보 Lottie)
+# Draky v2 리깅 노트
 
 `scripts/build_draky_v2_lottie.py`가 `assets/draky-recraft/draky-v2.svg`를 읽어
-`target/draky-candidate.json`(512x512, 60fps, 1207프레임)을 만든다. 내장
-`draky.json`을 건드리지 않는 후보 파일이며, 검사기는
+`target/draky-candidate.json`(512x512, 60fps, 1207프레임, 188KB)을 만든다.
+2026-12-22에 `apps/draction-native/assets/draky-lottie/draky.json`으로 출시했다.
+이전 파일은 `draky-v1.json`으로 보관했다(1.7MB, 사용 안 함). 검사기는
 `python3 scripts/check_draky_lottie.py target/draky-candidate.json`이고
 모양 검사기는 `python3 scripts/check_draky_v2_look.py <sheet.png>`이다.
 재빌드: `python3 scripts/build_draky_v2_lottie.py` 후 위 검사기, 그리고
@@ -71,11 +72,21 @@ burp=한 손 배에 + 입+김(합성 원 3개), fail=머리 흔들기+눈썹 기
   수준이다. 후보는 SVG 경로를 그대로 쓰므로 형식상 SVG와 동일하다.
 - fail_shake 원샷은 sleep 루프와 이어지는 자세(눈 감김/팔 모으기) 때문에
   검사기에서 시작 자세 복귀 경고 1건을 낸다(의도된 체인).
-- 유휴 CPU는 레이어 수 변화가 없어 재측정하지 않았다(이전 내장 파일과 같은
-  수준, 앱 전체 기준 약 12~13%).
+
+## 성능 측정 (2026-12-22 출시)
+
+- **파일 크기**: 188 KB (한도 300 KB 대비 여유)
+- **유휴 CPU** (릴스 빌드, 30초 측정, 3회 평균):
+  - v2 (새 파일): CPU 3.03%, RSS 111MB
+  - v1 (이전 파일): CPU 2.70%, RSS 112MB
+  - 목표: 3.3% 이하 → 통과
+- **테스트**: `cargo test -p draction-native` 242개 통과, clippy 통과
+- **빌드**: `cargo build -p draction-desktop`은 Tauri 2.11.6 의존성 버그로
+  실패(`UnexpectedMenuKind` 에러) — 출시 전에도 존재하던 문제, 우리 코드와 무관
 
 ## Revisions
 
+- 2026-12-22: v2 출시. `draky-v1.json`으로 이전 파일 보관, 성능 측정 완료.
 - 2026-12-19: 수정 라운드. 검은 실루엣 조각 제거, 부품별 스트로크 외곽선,
   청록 몸통 밑그림 + 목 쐐기, 눈 감김 속눈썹 그룹, 벌린 입 합성 도형,
   eat/fail/sleep 팔 각도 조정, `check_draky_v2_look.py` 추가.

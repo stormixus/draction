@@ -26,3 +26,5 @@ Thumbs.db
 
 # OMC
 .omc/
+__pycache__/
+*.pyc
