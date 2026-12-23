@@ -28,12 +28,16 @@ from draky_v2 import fail
 
 def build():
     paths, parsed, by_part = parse_svg()
+    # Head path 18 is a black outline sliver under the right eye that belongs
+    # with the open eye art; with the eye closed (eat, sleep) it was left on
+    # the face as a stray black tick. The open eye looks the same without it.
+    by_part["head"] = [i for i in by_part["head"] if i != 18]
 
     lash_happy = get_lash_happy()
     lash_sleep = get_lash_sleep()
 
     open_mouth = get_open_mouth()
-    frown_mouth = fail.FAIL_FROWN_MOUTH
+    fail_face = fail.FAIL_FACE
     sweat_drop = fail.FAIL_SWEAT_DROP
 
     # Teal torso underlay: smooth closed blob from neck to hips under belly
@@ -77,22 +81,24 @@ def build():
         "sweat": (380.0, 200.0),
     }
     layers = [
+        # Right arm first (topmost) so the paw shows in front of the mouth
+        # when it is raised to eat.
+        layer(6, "arm_right", 17, P["arm_right"], part_groups("arm_right", parsed, by_part)),
         layer(1, "eyes_left", 9, P["eyes_left"], [
             group("open", part_groups("eyes_left", parsed, by_part)),
             lash_group("lash_happy", lash_happy, None),
             lash_group("lash_sleep", lash_sleep, None)]),
         layer(2, "eyes_right", 9, P["eyes_right"], [
+            fail_face,
             group("open", part_groups("eyes_right", parsed, by_part)),
             lash_group("lash_happy", lash_happy, None),
             lash_group("lash_sleep", lash_sleep, None)]),
         layer(3, "mouth", 9, P["mouth"], [
             group("smile", part_groups("mouth", parsed, by_part)),
-            open_mouth,
-            frown_mouth]),
+            open_mouth]),
         layer(4, "puff", 9, P["puff"], puff_items),
         layer(18, "sweat", 9, (380.0, 200.0), [sweat_drop]),
         layer(5, "arm_left", 17, P["arm_left"], part_groups("arm_left", parsed, by_part)),
-        layer(6, "arm_right", 17, P["arm_right"], part_groups("arm_right", parsed, by_part)),
         layer(7, "brow_left", 9, P["brow_left"], part_groups("brow_left", parsed, by_part)),
         layer(8, "brow_right", 9, P["brow_right"], part_groups("brow_right", parsed, by_part)),
         layer(9, "head", 17, P["head"], part_groups("head", parsed, by_part)),
@@ -142,7 +148,7 @@ def apply_tracks(layers, P):
     set_p(2, fail.FAIL_EYES_R_P_TRACK)
     set_group_o(3, "smile", poses.SMILE_O)
     set_group_o(3, "open_mouth", poses.MOUTH_OPEN_O)
-    set_group_o(3, "frown_mouth", fail.FAIL_FROWN_O)
+    set_group_o(2, "fail_face", fail.FAIL_FROWN_O)
     set_ks(4, o=poses.PUFF_O, s=poses.PUFF_S)
     set_p(4, poses.PUFF_P)
     set_ks(5, r=poses.ARM_L_R)

@@ -119,19 +119,6 @@ FAIL_ARM_R_R_VALUES = [
 poses.ARM_L_R = _override_fail_window(poses.ARM_L_R, FAIL_START, FAIL_END, FAIL_ARM_L_R_VALUES)
 poses.ARM_R_R = _override_fail_window(poses.ARM_R_R, FAIL_START, FAIL_END, FAIL_ARM_R_R_VALUES)
 
-# Worried mouth: small frown (middle higher than corners)
-# The smile group is hidden during fail, so we add a new frown group
-def get_frown_mouth():
-    """Worried frown: short curve with middle raised above corners."""
-    # Frown shape in canvas units: corners at y=240, middle at y=234 (middle is 6px higher)
-    # Use 4 points: start, control1, control2, end
-    # Left corner (318, 240), curve up to middle (328, 234), curve down to right (338, 240)
-    frown_pts = [(318, 240), (323, 234), (333, 234), (338, 240)]
-    return group("frown_mouth", [
-        sh(single_cubic_path(frown_pts, True), "frown_line"),
-        stroke(COLORS["ink"], 3.0)
-    ])
-
 # Sweat drop: appears beside head at frame 574, slides down 15px, fades out
 # Position track values are offsets; build script will use set_p to add pivot.
 # Positioned at (400, 128): head outline right edge is ~371 at y=128 and ~377
@@ -168,8 +155,29 @@ def get_sweat_drop():
         ])
     ])
 
+def get_fail_face():
+    """Worried face overlay for the eyes_right layer (drawn above both eyes).
+
+    The idle smile wedge is baked into an eyes_right outline path, so the
+    mouth layer (below the eyes) cannot hide it. This group covers it with a
+    teal patch and draws the frown and dark worried brows on top. It rides on
+    the eyes_right layer, so it moves with the eye shift during fail. Brows
+    slant with the inner ends (toward the face center, x ~ 320) higher.
+    """
+    def line(nm, pts, width):
+        return group(nm, [sh(single_cubic_path(pts, True), nm + "_path"),
+                          stroke(COLORS["ink"], width)])
+    return group("fail_face", [
+        line("worry_brow_l", [(245, 154), (259, 149), (275, 141), (288, 131)], 4.5),
+        line("worry_brow_r", [(350, 131), (363, 141), (373, 148), (385, 153)], 4.5),
+        line("frown_line", [(307, 247), (318, 236), (334, 236), (345, 247)], 4.0),
+        group("smile_patch", [ellipse(326, 240, 68, 22, "smile_patch"),
+                              fill(COLORS["teal"])]),
+    ])
+
+
 # Add these to poses for the build script to use
-FAIL_FROWN_MOUTH = get_frown_mouth()
+FAIL_FACE = get_fail_face()
 FAIL_SWEAT_DROP = get_sweat_drop()
 FAIL_EYES_L_P_TRACK = FAIL_EYES_L_P
 FAIL_EYES_R_P_TRACK = FAIL_EYES_R_P
