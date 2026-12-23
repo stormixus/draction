@@ -265,6 +265,7 @@ mod tests {
                     locale,
                     pose: crate::overlay::anim::static_pose(crate::overlay::anim::State::Wave),
                     lottie_frame: None,
+                    update: &crate::update_check::Status::default(),
                 },
             );
         }

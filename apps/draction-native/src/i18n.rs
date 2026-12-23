@@ -34,7 +34,7 @@ impl Locale {
 /// Ported entry-for-entry from the `KO` object in
 /// `apps/draction-desktop/src/lib/i18n/index.ts`, followed by the strings the
 /// iced app needs that the React app does not have yet.
-const KO: [(&str, &str); 318] = [
+const KO: [(&str, &str); 322] = [
     ("Runs", "실행"),
     ("Rules", "규칙"),
     ("General", "일반"),
@@ -449,10 +449,12 @@ const KO: [(&str, &str); 318] = [
     ("Clear", "비우기"),
     ("Erase", "삭제"),
     ("Pairing is not available yet", "페어링은 아직 사용할 수 없습니다."),
-    (
-        "This build has no update channel.",
-        "이 빌드에는 업데이트 채널이 없습니다.",
-    ),
+    // The update check (GitHub Releases).
+    ("Checking…", "확인 중…"),
+    ("A new version is available", "새 버전이 있습니다"),
+    ("Open release page", "릴리스 페이지 열기"),
+    ("No release has been published yet.", "아직 공개된 릴리스가 없습니다."),
+    ("Could not check for updates", "업데이트를 확인하지 못했습니다"),
     ("Not active yet", "아직 적용 안 됨"),
     // Option labels the React table leaves in English: its `trOptions` only
     // knows the bare words "days", "seconds", "minutes" and "events", so
@@ -890,9 +892,9 @@ mod tests {
 
     #[test]
     fn table_size_matches_the_typescript_source() {
-        // 225 entries in index.ts, plus the 93 iced-only additions.
+        // 225 entries in index.ts, plus the 97 iced-only additions.
         assert_eq!(TS_TABLE.len(), 225);
-        assert_eq!(KO.len(), TS_TABLE.len() + 93);
+        assert_eq!(KO.len(), TS_TABLE.len() + 97);
     }
 
     #[test]
@@ -946,7 +948,11 @@ mod tests {
             "Failed to save settings:",
             "Cancel",
             "Pairing is not available yet",
-            "This build has no update channel.",
+            "Checking…",
+            "A new version is available",
+            "Open release page",
+            "No release has been published yet.",
+            "Could not check for updates",
             "Not active yet",
             "7 days",
             "14 days",

@@ -27,6 +27,7 @@ mod snapshot_shots;
 mod snapshot_sheet;
 mod theme;
 mod tray;
+mod update_check;
 mod views;
 mod widgets;
 

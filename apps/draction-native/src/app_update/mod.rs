@@ -190,6 +190,8 @@ pub fn update(state: &mut App, message: Message) -> iced::Task<Message> {
         | Message::ConfirmProceed
         | Message::DangerFinished(_)
         | Message::CheckUpdates
+        | Message::UpdateChecked(_)
+        | Message::OpenReleasePage(_)
         | Message::ShowReleaseNotes
         | Message::RunsLoaded(_)
         | Message::RunsMoreLoaded(_)

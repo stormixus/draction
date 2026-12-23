@@ -40,7 +40,7 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
             Some(open_finished(state, result.clone(), "Log folder opened"))
         }
         Message::ViewOnGitHub => Some(iced::Task::perform(
-            async { open_target(std::path::Path::new("https://github.com"), false) },
+            async { open_target(std::path::Path::new(crate::update_check::REPO_URL), false) },
             Message::GitHubOpened,
         )),
         Message::GitHubOpened(Ok(())) => Some(iced::Task::none()),
@@ -67,27 +67,77 @@ pub(super) fn handle(state: &mut App, message: &Message) -> Option<iced::Task<Me
         Message::ConfirmProceed => Some(confirm_proceed(state)),
         Message::DangerFinished(result) => Some(danger_finished(state, result.clone())),
         Message::CheckUpdates => {
-            // This build has no update channel, so the button says so instead
-            // of claiming the app is up to date.
-            state.push_toast(
-                super::tr(state, "This build has no update channel."),
-                None,
-                ToastTone::Default,
-                Duration::from_millis(3000),
-                None,
-            );
+            // If already checking, do nothing.
+            if state.update_status == crate::update_check::Status::Checking {
+                return Some(iced::Task::none());
+            }
+            state.update_status = crate::update_check::Status::Checking;
+            Some(iced::Task::perform(
+                async { crate::update_check::check(env!("CARGO_PKG_VERSION")).await },
+                Message::UpdateChecked,
+            ))
+        }
+        Message::UpdateChecked(result) => {
+            match result {
+                Ok(crate::update_check::Outcome::UpToDate) => {
+                    state.update_status = crate::update_check::Status::Idle;
+                    state.push_toast(
+                        super::tr(state, "Draction is up to date"),
+                        Some(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        ToastTone::Success,
+                        Duration::from_millis(3000),
+                        None,
+                    );
+                }
+                Ok(crate::update_check::Outcome::NoReleases) => {
+                    state.update_status = crate::update_check::Status::Idle;
+                    state.push_toast(
+                        super::tr(state, "No release has been published yet."),
+                        None,
+                        ToastTone::Default,
+                        Duration::from_millis(3000),
+                        None,
+                    );
+                }
+                Ok(crate::update_check::Outcome::Available(release)) => {
+                    let url = release.url.clone();
+                    let version = release.version.clone();
+                    state.update_status = crate::update_check::Status::Available(release.clone());
+                    state.push_toast(
+                        super::tr(state, "A new version is available"),
+                        Some(format!("v{version}")),
+                        ToastTone::Default,
+                        Duration::from_millis(8000),
+                        Some(crate::app_message::ToastAction {
+                            label: super::tr(state, "Open release page"),
+                            message: std::sync::Arc::new(Message::OpenReleasePage(url)),
+                        }),
+                    );
+                }
+                Err(e) => {
+                    state.update_status = crate::update_check::Status::Idle;
+                    state.push_toast(
+                        super::tr(state, "Could not check for updates"),
+                        Some(e.clone()),
+                        ToastTone::Error,
+                        Duration::from_millis(6000),
+                        None,
+                    );
+                }
+            }
             Some(iced::Task::none())
         }
-        Message::ShowReleaseNotes => {
-            state.push_toast(
-                super::tr(state, "Release notes"),
-                Some(super::tr(state, "No bundled release notes yet.")),
-                ToastTone::Default,
-                Duration::from_millis(3000),
-                None,
-            );
-            Some(iced::Task::none())
-        }
+        Message::OpenReleasePage(url) => Some(iced::Task::perform(
+            {
+                let url = url.clone();
+                async move { open_target(std::path::Path::new(&url), false) }
+            },
+            Message::GitHubOpened,
+        )),
+        Message::ShowReleaseNotes => Some(iced::Task::perform(
+            async { open_target(std::path::Path::new(crate::update_check::RELEASES_URL), false) },
+            Message::GitHubOpened,
+        )),
         _ => None,
     }
 }

@@ -216,6 +216,9 @@ pub struct App {
     /// Last tick instant, used to expire toasts and refresh relative times.
     pub now: DateTime<Utc>,
 
+    /// The update check status: idle, checking, or a new version available.
+    pub update_status: crate::update_check::Status,
+
     /// Cached design tokens, rebuilt whenever the settings change.
     pub(crate) tokens_value: Tokens,
 }
@@ -265,6 +268,7 @@ impl Default for App {
             lottie_fallback_logged: false,
             tray: None,
             now: Utc::now(),
+            update_status: crate::update_check::Status::default(),
             tokens_value: Tokens::default(),
         }
     }

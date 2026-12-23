@@ -3,8 +3,8 @@
 //!
 //! Two deliberate deviations, recorded in the step-3 progress file: the hero
 //! shows the animated Draky sprite (step 4-1 frames, step-4 engine) where React
-//! shows a Lottie `DrakySprite`, and "Check for updates" says this build has no
-//! update channel instead of claiming the app is up to date.
+//! shows a Lottie `DrakySprite`, and "Check for updates" asks GitHub
+//! Releases and links to the release page; it does not download anything.
 
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Background, Border, Fill};
@@ -36,6 +36,8 @@ pub struct AboutView<'a> {
     /// The rendered Lottie frame for the hero card, when the Smooth style is
     /// active and a valid Lottie loaded (step 8-3).
     pub lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
+    /// The update check status.
+    pub update: &'a crate::update_check::Status,
 }
 
 /// Render the About pane.
@@ -45,7 +47,7 @@ pub fn view<'a>(tokens: &'a Tokens, state: AboutView<'a>) -> El<'a> {
     // The margin below the hero card, the same gap the Draky pane's hero
     // leaves before its first section; without it the System heading sits
     // against the card.
-    let hero = container(hero(tokens, locale, state.pose, state.lottie_frame))
+    let hero = container(hero(tokens, locale, state.pose, state.lottie_frame, state.update))
         .width(Fill)
         .padding(iced::Padding {
             top: 0.0,
@@ -71,6 +73,7 @@ fn hero<'a>(
     locale: Locale,
     pose: Pose,
     lottie_frame: Option<&'a (Vec<u8>, u32, u32)>,
+    update: &'a crate::update_check::Status,
 ) -> El<'a> {
     // The animated sprite replaces the static mark; the frame keeps its tinted
     // box and centers the sprite. With a Lottie frame (step 8-3) the hero shows
@@ -99,13 +102,37 @@ fn hero<'a>(
     .color(tokens.palette.text_muted)
     .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
 
+    let update_message = match update {
+        crate::update_check::Status::Idle => Some(Message::CheckUpdates),
+        crate::update_check::Status::Checking => None,
+        crate::update_check::Status::Available(release) => {
+            Some(Message::OpenReleasePage(release.url.clone()))
+        }
+    };
+
+    let update_label = match update {
+        crate::update_check::Status::Idle => tr(locale, "Check for updates"),
+        crate::update_check::Status::Checking => tr(locale, "Checking…"),
+        crate::update_check::Status::Available(_) => tr(locale, "Open release page"),
+    };
+
     let buttons_row: El<'a> = row![
         buttons::button_widget(
             tokens,
-            tr(locale, "Check for updates"),
+            update_label,
             buttons::Variant::Primary,
-            Some(Message::CheckUpdates),
+            update_message,
         ),
+        // With a known new version the primary button opens it, so checking
+        // again gets its own button.
+        matches!(update, crate::update_check::Status::Available(_)).then(|| {
+            buttons::button_widget(
+                tokens,
+                tr(locale, "Check for updates"),
+                buttons::Variant::Ghost,
+                Some(Message::CheckUpdates),
+            )
+        }),
         buttons::button_widget(
             tokens,
             tr(locale, "Release notes"),
@@ -123,11 +150,32 @@ fn hero<'a>(
     .align_y(Alignment::Center)
     .into();
 
+    let available_line: Option<El<'a>> = match update {
+        crate::update_check::Status::Available(release) => Some(
+            row![
+                text(tr(locale, "A new version is available"))
+                    .size(type_scale::SM)
+                    .color(tokens.palette.text_muted),
+                text(format!(" v{}", release.version))
+                    .size(type_scale::SM)
+                    .color(tokens.accent),
+            ]
+            .spacing(spacing::XS)
+            .into(),
+        ),
+        _ => None,
+    };
+
     let info = column![heading, description, buttons_row]
         .spacing(spacing::SM)
         .width(Fill);
 
-    container(row![frame, info].spacing(18.0).align_y(Alignment::Center).width(Fill))
+    let info_with_update = match available_line {
+        Some(line) => column![info, line].spacing(spacing::XS).width(Fill),
+        None => info,
+    };
+
+    container(row![frame, info_with_update].spacing(18.0).align_y(Alignment::Center).width(Fill))
         // `p-5`; the `mb-4` margin lives outside the card, below.
         .padding(20.0)
         .width(Fill)

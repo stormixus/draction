@@ -30,9 +30,10 @@ audit (step 6-3) does not silently tick them:
   "Approve incoming" button are UI only: there is no pairing protocol, no
   OpenClaw bridge backend, and nothing ever sets `openclaw_paired`. The pane
   says "Not connected" honestly.
-- **No update channel.** The About pane's "Check for updates" button says
-  "This build has no update channel." — there is no update feed, no bundled
-  release notes, and no signing identity to verify against.
+- **The update check only informs.** The About pane's "Check for updates" asks
+  GitHub Releases (`src/update_check.rs`) and links to the release page. It
+  runs only when the button is pressed, and nothing is downloaded or
+  installed: there is no signing identity to verify a download against.
 - **No signing/notarization/installer for the native app.** Step 9-3 added an
   unsigned `.app` bundle (`scripts/build_macos_app.sh` → `target/bundle/
   Draction.app`, with an icns and Info.plist), but there is no codesign, no
@@ -328,9 +329,9 @@ Pane header: title "About" (no subtitle).
 
 Hero card: `mb-4 flex items-center gap-[18px] rounded-xl border border-border bg-surface p-5`. Left: DrakySprite (wave, size 110). Right: "Draction v0.1.4 (build 318)" heading + description + three buttons.
 
-- [ ] Button "Check for updates" (primary) — shows success toast "Draction is up to date" with description "v0.1.4 is the current local build." — deliberate deviation: this build has no update channel, so the button says "This build has no update channel." instead of claiming the app is up to date (no fake success).
-- [x] Button "Release notes" — shows toast "Release notes" with description "No bundled release notes yet."
-- [x] Button "View on GitHub →" (ghost) — opens `https://github.com` in new window.
+- [ ] Button "Check for updates" (primary) — shows success toast "Draction is up to date" with description "v0.1.4 is the current local build." — deliberate deviation: the button really checks GitHub Releases and reports up to date, a new version, no published release, or the error.
+- [x] Button "Release notes" — deviation: opens the GitHub releases page (React shows a "No bundled release notes yet." toast).
+- [x] Button "View on GitHub →" (ghost) — deviation: opens the project repository (React opens `https://github.com`).
 
 ### Section: System
 

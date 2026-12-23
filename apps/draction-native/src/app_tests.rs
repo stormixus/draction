@@ -1469,20 +1469,51 @@ mod tests {
     }
 
     #[test]
-    fn the_about_buttons_toast() {
+    fn the_update_check_messages() {
         let mut state = App::default();
 
-        // This build has no update channel, so the button says so.
+        // CheckUpdates sets the status to Checking.
         let _ = update(&mut state, Message::CheckUpdates);
-        assert_eq!(state.toasts[0].title, "This build has no update channel.");
+        assert_eq!(state.update_status, crate::update_check::Status::Checking);
+        assert!(state.toasts.is_empty());
+
+        // A second CheckUpdates while checking does nothing.
+        let _ = update(&mut state, Message::CheckUpdates);
+        assert_eq!(state.update_status, crate::update_check::Status::Checking);
+        assert!(state.toasts.is_empty());
+
+        // UpdateChecked with UpToDate.
+        let _ = update(&mut state, Message::UpdateChecked(Ok(crate::update_check::Outcome::UpToDate)));
+        assert_eq!(state.update_status, crate::update_check::Status::Idle);
+        assert_eq!(state.toasts[0].title, "Draction is up to date");
+        assert_eq!(state.toasts[0].tone, ToastTone::Success);
+
+        // UpdateChecked with NoReleases.
+        state.toasts.clear();
+        let _ = update(&mut state, Message::UpdateChecked(Ok(crate::update_check::Outcome::NoReleases)));
+        assert_eq!(state.update_status, crate::update_check::Status::Idle);
+        assert_eq!(state.toasts[0].title, "No release has been published yet.");
         assert_eq!(state.toasts[0].tone, ToastTone::Default);
 
-        let _ = update(&mut state, Message::ShowReleaseNotes);
-        assert_eq!(state.toasts[1].title, "Release notes");
-        assert_eq!(
-            state.toasts[1].description.as_deref(),
-            Some("No bundled release notes yet.")
-        );
+        // UpdateChecked with Available.
+        state.toasts.clear();
+        let release = crate::update_check::Release {
+            version: "0.2.0".to_string(),
+            url: "https://github.com/stormixus/draction/releases/tag/v0.2.0".to_string(),
+        };
+        let _ = update(&mut state, Message::UpdateChecked(Ok(crate::update_check::Outcome::Available(release.clone()))));
+        assert_eq!(state.update_status, crate::update_check::Status::Available(release.clone()));
+        assert_eq!(state.toasts[0].title, "A new version is available");
+        assert_eq!(state.toasts[0].tone, ToastTone::Default);
+        let action = state.toasts[0].action.as_ref().unwrap();
+        assert!(matches!(&*action.message, Message::OpenReleasePage(url) if *url == release.url));
+
+        // UpdateChecked with Err.
+        state.toasts.clear();
+        let _ = update(&mut state, Message::UpdateChecked(Err("network error".to_string())));
+        assert_eq!(state.update_status, crate::update_check::Status::Idle);
+        assert_eq!(state.toasts[0].title, "Could not check for updates");
+        assert_eq!(state.toasts[0].tone, ToastTone::Error);
     }
 
     #[test]

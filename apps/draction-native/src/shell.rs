@@ -132,6 +132,7 @@ pub fn view<'a>(state: &'a App, tokens: &'a Tokens) -> El<'a> {
                     locale,
                     pose: draky_pose,
                     lottie_frame: state.draky_preview.frame(),
+                    update: &state.update_status,
                 },
             ),
         };

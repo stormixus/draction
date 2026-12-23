@@ -49,6 +49,8 @@ tray-icon = "0.21"
 
 # The home directory for the launch-at-login LaunchAgent path.
 dirs = "6"
+# The update check fetches the latest GitHub release.
+reqwest = { version = "0.12", features = ["json"] }
 
 # The overlay window's macOS platform tweaks (no shadow, join all spaces), the
 # window hide/show and the Dock reopen handler reach the raw NSWindow / app

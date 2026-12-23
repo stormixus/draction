@@ -466,6 +466,10 @@ pub enum Message {
     OpenSafetySettings,
     /// The About pane's "Check for updates" button.
     CheckUpdates,
+    /// The update check finished.
+    UpdateChecked(Result<crate::update_check::Outcome, String>),
+    /// Open the release page in the browser.
+    OpenReleasePage(String),
     /// The About pane's "Release notes" button.
     ShowReleaseNotes,
     /// The first page of runs (or a filter change) finished loading.

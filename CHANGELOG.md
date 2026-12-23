@@ -4,6 +4,9 @@
 
 ## 새로 추가된 것
 
+- **업데이트 확인**: 설정 > 정보의 "업데이트 확인"이 GitHub Releases에서 새
+  버전을 찾아 알려 주고 릴리스 페이지를 엽니다. 자동 다운로드와 설치는 하지
+  않습니다. "릴리스 노트"와 "GitHub에서 보기"도 이 저장소의 페이지를 엽니다.
 - **Draky v2 애니메이션 출시**: 얼굴 수정(눈 감김 시 청록 눈꺼풀, 웃는 입에
   흰 앞니), 먹기/꾸르릅/잠 자세의 눈 감김 아치, 실패 자세의 눈썹 기울이기를
   추가했습니다. 파일 크기는 1.7MB에서 188KB로 줄었고, 유휴 CPU는 3% 수준을
@@ -92,5 +95,5 @@
   app-wide idle CPU from ~12–13% to ~3.3% (target ≤5%).
 - **Memory**: average RSS ~115 MB with the live Draky Lottie file (target <150 MB).
 - **Still not working**: the sprite table is decoded at boot even in Smooth
-  mode; previews show sprite frames under reduce_motion; no update channel;
+  mode; previews show sprite frames under reduce_motion;
   pairing has no backend; dangerous nodes cannot run in this version.
